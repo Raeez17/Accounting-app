@@ -1,12 +1,14 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
+import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 
 export default function Home() {
-  const [msg, setMsg] = useState('Checking connection...')
+  const router = useRouter()
   useEffect(() => {
-    supabase.from('practices').select('id').then(({ error }) =>
-      setMsg(error ? 'Error: ' + error.message : 'Connected to Supabase ✅'))
-  }, [])
-  return <main style={{ padding: 40 }}><h1>Accounting platform</h1><p>{msg}</p></main>
+    supabase.auth.getSession().then(({ data }) => {
+      router.replace(data.session ? '/dashboard' : '/login')
+    })
+  }, [router])
+  return <p className="p-10">Loading...</p>
 }
