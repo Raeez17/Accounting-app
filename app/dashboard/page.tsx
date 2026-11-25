@@ -1,66 +1,53 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
+import { usePractice } from '@/lib/usePractice'
 
 export default function DashboardPage() {
   const router = useRouter()
-  const [practiceName, setPracticeName] = useState('')
-  const [role, setRole] = useState('')
-  const [email, setEmail] = useState('')
-  const [ready, setReady] = useState(false)
+  const practice = usePractice()
+  const [clientCount, setClientCount] = useState<number | null>(null)
 
   useEffect(() => {
-    async function load() {
-      const { data: sessionData } = await supabase.auth.getSession()
-      if (!sessionData.session) {
-        router.replace('/login')
-        return
-      }
-      setEmail(sessionData.session.user.email ?? '')
-
-      const { data, error } = await supabase
-        .from('practice_members')
-        .select('role, practices(name)')
-        .limit(1)
-
-      if (error || !data || data.length === 0) {
-        router.replace('/onboarding')
-        return
-      }
-      const row: any = data[0]
-      const p = Array.isArray(row.practices) ? row.practices[0] : row.practices
-      setPracticeName(p?.name ?? '')
-      setRole(row.role)
-      setReady(true)
-    }
-    load()
-  }, [router])
+    if (!practice) return
+    supabase
+      .from('clients')
+      .select('id', { count: 'exact', head: true })
+      .eq('active', true)
+      .then(({ count }) => setClientCount(count ?? 0))
+  }, [practice])
 
   async function signOut() {
     await supabase.auth.signOut()
     router.replace('/login')
   }
 
-  if (!ready) return <p className="p-10">Loading...</p>
+  if (!practice) return <p className="p-10">Loading...</p>
 
   return (
     <main className="min-h-screen bg-gray-50">
       <header className="bg-white border-b px-8 py-4 flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold">{practiceName}</h1>
+          <h1 className="text-xl font-semibold">{practice.name}</h1>
           <p className="text-sm text-gray-500">
-            {email} · {role}
+            {practice.email} · {practice.role}
           </p>
         </div>
         <button onClick={signOut} className="text-sm text-blue-600">
           Sign out
         </button>
       </header>
-      <section className="p-8">
-        <div className="bg-white rounded-xl shadow p-8 text-gray-600">
-          Your dashboard is empty. Tomorrow we'll add clients.
-        </div>
+      <section className="p-8 grid gap-4 sm:grid-cols-3">
+        <Link
+          href="/clients"
+          className="bg-white rounded-xl shadow p-6 hover:shadow-md transition"
+        >
+          <p className="text-sm text-gray-500">Active clients</p>
+          <p className="text-3xl font-semibold mt-1">{clientCount ?? '...'}</p>
+          <p className="text-sm text-blue-600 mt-3">Manage clients →</p>
+        </Link>
       </section>
     </main>
   )
