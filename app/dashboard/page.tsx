@@ -48,6 +48,20 @@ export default function DashboardPage() {
           <p className="text-3xl font-semibold mt-1">{clientCount ?? '...'}</p>
           <p className="text-sm text-blue-600 mt-3">Manage clients →</p>
         </Link>
+        <Link
+          href="/templates"
+          className="bg-white rounded-xl shadow p-6 hover:shadow-md transition"
+        >
+          <p className="text-sm text-gray-500">Checklist templates</p>
+          <p className="text-sm text-blue-600 mt-3">Edit templates →</p>
+        </Link>
+        <Link
+          href="/periods"
+          className="bg-white rounded-xl shadow p-6 hover:shadow-md transition"
+        >
+          <p className="text-sm text-gray-500">This month</p>
+          <p className="text-sm text-blue-600 mt-3">View checklists →</p>
+        </Link>
       </section>
     </main>
   )
