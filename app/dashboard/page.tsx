@@ -69,6 +69,10 @@ export default function DashboardPage() {
           <p className="text-3xl font-semibold mt-1">{docCount ?? '...'}</p>
           <p className="text-sm text-blue-600 mt-3">View documents →</p>
         </Link>
+        <Link href="/review" className={card}>
+          <p className="text-sm text-gray-500">Review queue</p>
+          <p className="text-sm text-blue-600 mt-3">Check and approve documents →</p>
+        </Link>
       </section>
     </main>
   )
