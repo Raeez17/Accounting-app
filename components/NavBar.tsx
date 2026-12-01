@@ -9,9 +9,11 @@ const LINKS = [
   { href: '/clients', label: 'Clients' },
   { href: '/periods', label: 'Checklists' },
   { href: '/review', label: 'Review' },
+  { href: '/chasing', label: 'Chasing' },
   { href: '/documents', label: 'Documents' },
   { href: '/templates', label: 'Templates' },
   { href: '/links', label: 'Upload links' },
+  
 ]
 
 export default function NavBar() {
