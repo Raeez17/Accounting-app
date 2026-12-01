@@ -278,7 +278,7 @@ export default function ReviewClient() {
 
       <div className="grid md:grid-cols-2 gap-4 p-4">
         {/* Document viewer */}
-        <div className="bg-white rounded-xl shadow overflow-auto h-[calc(100vh-110px)]">
+        <div className="bg-white rounded-xl shadow overflow-auto h-[calc(100vh-170px)]">
           {!url && <p className="p-6 text-gray-500">Loading document...</p>}
           {url && isPdf && <iframe src={url} className="w-full h-full" title="Document" />}
           {url && !isPdf && (
@@ -292,7 +292,7 @@ export default function ReviewClient() {
         </div>
 
         {/* Form */}
-        <div className="bg-white rounded-xl shadow p-5 space-y-4 overflow-auto h-[calc(100vh-110px)]">
+        <div className="bg-white rounded-xl shadow p-5 space-y-4 overflow-auto h-[calc(100vh-170px)]">
           {message && <p className="text-green-700 text-sm">{message}</p>}
           {error && <p className="text-red-600 text-sm">{error}</p>}
 
