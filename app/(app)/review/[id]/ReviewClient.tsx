@@ -62,6 +62,7 @@ export default function ReviewClient() {
   const [today, setToday] = useState('')
   const [duplicate, setDuplicate] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
 
@@ -236,6 +237,31 @@ export default function ReviewClient() {
     }
   }
 
+  async function readWithAi() {
+    if (!doc) return
+    if (doc.extracted_items && !confirm('This replaces the values currently in the form. Continue?')) return
+    setError('')
+    setMessage('')
+    setReading(true)
+    const { data: s } = await supabase.auth.getSession()
+    const res = await fetch('/api/extract', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${s.session?.access_token ?? ''}`,
+      },
+      body: JSON.stringify({ documentId: doc.id }),
+    })
+    const j = await res.json().catch(() => ({ ok: false, error: 'Unexpected response.' }))
+    setReading(false)
+    if (!j.ok) {
+      setError(j.error ?? 'Could not read this document.')
+      return
+    }
+    await load()
+    setMessage('Filled by AI. Check every field against the document before approving.')
+  }
+
   function popOutDocument() {
     if (url) window.open(url, 'doc-' + id, 'width=900,height=1000')
   }
@@ -264,6 +290,13 @@ export default function ReviewClient() {
           </p>
         </div>
         <div className="flex gap-3">
+          <button
+            onClick={readWithAi}
+            disabled={reading || status === 'approved' || status === 'rejected'}
+            className="bg-blue-600 text-white rounded-lg px-3 py-2 text-sm disabled:opacity-50"
+          >
+            {reading ? 'Reading...' : 'Read with AI'}
+          </button>
           <button onClick={popOutDocument} className="border rounded-lg px-3 py-2 text-sm bg-white">
             Pop out document
           </button>
@@ -295,6 +328,15 @@ export default function ReviewClient() {
         <div className="bg-white rounded-xl shadow p-5 space-y-4 overflow-auto h-[calc(100vh-170px)]">
           {message && <p className="text-green-700 text-sm">{message}</p>}
           {error && <p className="text-red-600 text-sm">{error}</p>}
+          {doc.extracted_items?.source === 'ai' && (
+            <p className="text-sm bg-blue-50 text-blue-900 rounded-lg p-3">
+              Filled by AI
+              {doc.extracted_items.confidence != null
+                ? ` (it rated itself ${Math.round(Number(doc.extracted_items.confidence) * 100)}% sure)`
+                : ''}
+              . Check every field against the original. The AI can be confidently wrong.
+            </p>
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <div>

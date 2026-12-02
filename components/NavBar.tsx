@@ -13,7 +13,7 @@ const LINKS = [
   { href: '/documents', label: 'Documents' },
   { href: '/templates', label: 'Templates' },
   { href: '/links', label: 'Upload links' },
-  
+  { href: '/accuracy', label: 'AI accuracy' },
 ]
 
 export default function NavBar() {
