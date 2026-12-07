@@ -11,6 +11,8 @@ const LINKS = [
   { href: '/review', label: 'Review' },
   { href: '/chasing', label: 'Chasing' },
   { href: '/documents', label: 'Documents' },
+  { href: '/bank', label: 'Bank' },
+  { href: '/reconcile', label: 'Reconcile' },
   { href: '/templates', label: 'Templates' },
   { href: '/links', label: 'Upload links' },
   { href: '/accuracy', label: 'AI accuracy' },

@@ -71,7 +71,7 @@ const isoDate = (v: any): string | null => {
 const text = (v: any, max: number): string | null =>
   typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null
 
-function friendlyError(e: any): string {
+export function friendlyError(e: any): string {
   const status = e?.status
   const msg = String(e?.message ?? '')
   if (status === 401) return 'The Anthropic API key is not valid. Check ANTHROPIC_API_KEY.'
@@ -127,11 +127,13 @@ export async function extractDocument(
       max_tokens: 4000,
       system: SYSTEM,
       tools: [TOOL] as any,
-      tool_choice: { type: 'auto' } as any,
       messages: [
         {
           role: 'user',
-          content: [fileBlock, { type: 'text', text: 'Read this document and record its data.' }] as any,
+          content: [
+            fileBlock,
+            { type: 'text', text: 'Read this document, then record its data by calling the record_document tool. Do not reply with text.' },
+          ] as any,
         },
       ],
     })
