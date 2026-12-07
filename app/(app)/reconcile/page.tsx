@@ -224,6 +224,14 @@ export default function ReconcilePage() {
         if (ins.error) throw new Error(ins.error.message)
       }
 
+      const run = await supabase
+        .from('recon_runs')
+        .upsert(
+          { client_id: clientId, practice_id: practice.id, ran_at: new Date().toISOString() },
+          { onConflict: 'client_id' }
+        )
+      if (run.error) throw new Error(run.error.message)
+
       const n = (s: string) => out.filter((m) => m.state === s).length
       setMessage(
         `Matched ${n('matched')} automatically, ${n('probable')} need a check, ${n('ignored')} set aside.` +

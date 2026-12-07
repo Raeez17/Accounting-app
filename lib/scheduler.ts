@@ -1,6 +1,6 @@
 // SERVER ONLY. Decides who to chase today, and does it.
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
-import { sendReminder } from '@/lib/chase'
+import { sendReminder, getOutstandingPayments } from '@/lib/chase'
 import { sendEmail } from '@/lib/email'
 
 export type Action = { client: string; kind: string; detail: string }
@@ -193,7 +193,21 @@ async function processPractice(
         (p.marks.has('first') || p.marks.has('second')) &&
         !p.marks.has('complete')
     )
+    let owedCount = 0
     if (finished.length > 0) {
+      try {
+        owedCount = (await getOutstandingPayments(c.id, pid)).length
+      } catch (e: any) {
+        console.error('scheduler: payments lookup error ->', e?.message)
+      }
+    }
+    if (finished.length > 0 && owedCount > 0) {
+      actions.push({
+        client: c.name,
+        kind: 'skipped',
+        detail: `Checklist is complete, but ${owedCount} payment${owedCount === 1 ? '' : 's'} still have no document. No thank-you sent.`,
+      })
+    } else if (finished.length > 0) {
       if (opts.dryRun) {
         actions.push({ client: c.name, kind: 'thanks', detail: 'Would send a thank-you (everything received).' })
       } else {

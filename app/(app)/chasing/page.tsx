@@ -3,6 +3,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { usePractice } from '@/lib/usePractice'
 import SchedulerPanel from '@/components/SchedulerPanel'
+import PaymentSettings from '@/components/PaymentSettings'
+
+
 
 type Row = {
   id: string
@@ -230,6 +233,7 @@ export default function ChasingPage() {
         </div>
       </div>
       <SchedulerPanel />
+      <PaymentSettings />
       <div className="bg-white rounded-xl shadow overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="text-left text-gray-500 border-b">
@@ -255,7 +259,7 @@ export default function ChasingPage() {
                   {r.outstanding > 0 ? (
                     <span className="text-amber-700">{r.outstanding} missing</span>
                   ) : (
-                    <span className="text-green-700">Complete</span>
+                    <span className="text-green-700">Checklist complete</span>
                   )}
                 </td>
                 <td className="p-3">{r.email ?? <span className="text-gray-400">none</span>}</td>
@@ -263,14 +267,14 @@ export default function ChasingPage() {
                 <td className="p-3 text-right whitespace-nowrap">
                   <button
                     onClick={() => showPreview(r)}
-                    disabled={r.outstanding === 0 || busy !== null}
+                    disabled={busy !== null}
                     className="text-blue-600 mr-4 disabled:text-gray-300"
                   >
                     Preview
                   </button>
                   <button
                     onClick={() => send(r.id, r.name)}
-                    disabled={r.outstanding === 0 || busy !== null}
+                    disabled={busy !== null}
                     className="text-blue-600 disabled:text-gray-300"
                   >
                     Send now
