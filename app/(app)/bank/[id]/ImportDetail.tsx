@@ -14,6 +14,8 @@ export default function ImportDetail() {
   const [imp, setImp] = useState<any>(null)
   const [txns, setTxns] = useState<any[]>([])
   const [error, setError] = useState('')
+  const [label, setLabel] = useState('')
+  const [labelMsg, setLabelMsg] = useState('')
 
   const load = useCallback(async () => {
     const i = await supabase
@@ -26,6 +28,7 @@ export default function ImportDetail() {
       return
     }
     setImp({ ...i.data, client: Array.isArray((i.data as any).clients) ? (i.data as any).clients[0] : (i.data as any).clients })
+    setLabel((i.data as any).account_label ?? '')
 
     const t = await supabase
       .from('bank_transactions')
@@ -40,6 +43,16 @@ export default function ImportDetail() {
   useEffect(() => {
     if (practice) load()
   }, [practice, load])
+
+  async function saveLabel() {
+    setLabelMsg('')
+    const { error } = await supabase
+      .from('bank_imports')
+      .update({ account_label: label.trim() || null })
+      .eq('id', id)
+    if (error) setError(error.message)
+    else setLabelMsg('Saved.')
+  }
 
   async function remove() {
     if (!practice) return
@@ -85,6 +98,22 @@ export default function ImportDetail() {
           </p>
         )}
         {imp.reconciles === true && <p className="sm:col-span-4 text-green-700">The statement adds up.</p>}
+      </div>
+
+      <div className="bg-white rounded-xl shadow p-6 flex flex-wrap items-end gap-3 text-sm">
+        <div>
+          <label className="text-xs text-gray-500 block mb-1">
+            Account label (only needed if this client has more than one bank account)
+          </label>
+          <input
+            className="border rounded-lg p-2 bg-white w-72"
+            placeholder="e.g. Cheque 1234 or Savings"
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+          />
+        </div>
+        <button onClick={saveLabel} className="bg-blue-600 text-white rounded-lg px-4 py-2">Save</button>
+        {labelMsg && <span className="text-green-700">{labelMsg}</span>}
       </div>
 
       <div className="bg-white rounded-xl shadow overflow-x-auto">
