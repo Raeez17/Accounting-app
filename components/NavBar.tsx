@@ -16,6 +16,7 @@ const LINKS = [
   { href: '/templates', label: 'Templates' },
   { href: '/links', label: 'Upload links' },
   { href: '/anomalies', label: 'Anomalies' },
+  { href: '/export', label: 'Export' },
   { href: '/accuracy', label: 'AI accuracy' },
 ]
 
