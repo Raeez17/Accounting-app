@@ -151,6 +151,20 @@ async function loadCash(cid: string, name: string, from: string, to: string, ski
   const run = await supabase.from('recon_runs').select('client_id').eq('client_id', cid).maybeSingle()
 
   const by = new Map<string, any>(ms.map((m) => [m.transaction_id, m]))
+  const cats = await fetchAll<any>((f, t) =>
+    supabase
+      .from('txn_categories')
+      .select('transaction_id, categories(name, kind)')
+      .eq('client_id', cid)
+      .order('transaction_id')
+      .range(f, t)
+  )
+  const catBy = new Map<string, any>(cats.map((c) => [c.transaction_id, one(c.categories)]))
+  const KIND_LABEL: Record<string, string> = {
+    income: 'Income',
+    expense: 'Expense',
+    other: 'Not income or expense',
+  }
   const num = (v: any) => (v === null || v === undefined ? null : Number(v))
 
   let excluded = 0
@@ -180,6 +194,8 @@ async function loadCash(cid: string, name: string, from: string, to: string, ski
       money_out: amount < 0 ? -amount : null,
       balance: num(t.balance),
       match_status: m ? STATUS[m.state] ?? m.state : 'No document',
+      category: catBy.get(t.id)?.name ?? null,
+      category_type: KIND_LABEL[catBy.get(t.id)?.kind ?? ''] ?? null,
       supplier: doc?.supplier ?? null,
       document_number: doc?.document_number ?? null,
       document_date: doc?.document_date ?? null,

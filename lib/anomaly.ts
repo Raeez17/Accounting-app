@@ -87,7 +87,7 @@ function groupBy<T>(rows: T[], key: (r: T) => string): Map<string, T[]> {
 }
 
 // Months that a statement covers (allowing a few days of slack at each end)
-function coveredMonths(imports: AImport[]): Set<string> {
+export function coveredMonths(imports: AImport[]): Set<string> {
   const ranges = imports
     .filter((i) => i.statement_start && i.statement_end && i.reconciles !== false)
     .map((i) => [i.statement_start as string, i.statement_end as string] as [string, string])
