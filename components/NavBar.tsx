@@ -15,6 +15,8 @@ const LINKS = [
   { href: '/reconcile', label: 'Reconcile' },
   { href: '/templates', label: 'Templates' },
   { href: '/links', label: 'Upload links' },
+  { href: '/categorise', label: 'Categorise' },
+  { href: '/categories', label: 'Categories' },
   { href: '/anomalies', label: 'Anomalies' },
   { href: '/export', label: 'Export' },
   { href: '/accuracy', label: 'AI accuracy' },
