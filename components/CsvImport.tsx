@@ -4,6 +4,7 @@ import Papa from 'papaparse'
 import { supabase } from '@/lib/supabase'
 import { toNum } from '@/lib/validate'
 import { DateFmt, Txn, explain, orderChronological, parseAmount, parseDate, summarise, withKeys } from '@/lib/bank'
+import { MAX_XLSX_BYTES, MAX_XLSX_ROWS, SheetData, readWorkbook } from '@/lib/xlsxRead'
 
 type Props = { practiceId: string; clientId: string; onDone: (message: string) => void }
 type Cols = { date: number; desc: number; amount: number; debit: number; credit: number; balance: number }
@@ -25,6 +26,9 @@ const noCols: Cols = { date: -1, desc: -1, amount: -1, debit: -1, credit: -1, ba
 export default function CsvImport({ practiceId, clientId, onDone }: Props) {
   const [rows, setRows] = useState<string[][]>([])
   const [fileName, setFileName] = useState('')
+  const [kind, setKind] = useState<'csv' | 'xlsx'>('csv')
+  const [sheets, setSheets] = useState<SheetData[]>([])
+  const [sheetIdx, setSheetIdx] = useState(0)
   const [headerRow, setHeaderRow] = useState(1)
   const [cols, setCols] = useState<Cols>(noCols)
   const [mode, setMode] = useState<'single' | 'split'>('single')
@@ -32,7 +36,10 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
   const [opening, setOpening] = useState('')
   const [closing, setClosing] = useState('')
   const [error, setError] = useState('')
+  const [reading, setReading] = useState(false)
   const [busy, setBusy] = useState(false)
+
+  const truncated = kind === 'xlsx' && !!sheets[sheetIdx]?.truncated
 
   function applyHeader(all: string[][], hr: number) {
     const g = guess(all[hr - 1] ?? [])
@@ -40,31 +47,92 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
     setMode(g.amount < 0 && g.debit >= 0 && g.credit >= 0 ? 'split' : 'single')
   }
 
-  function onFile(e: React.ChangeEvent<HTMLInputElement>) {
+  function startWith(all: string[][]) {
+    // The header is the first row that mentions a date and has several filled cells
+    let hr = all.findIndex(
+      (r, i) => i < 30 && r.filter((c) => c.trim()).length >= 3 && r.some((c) => /date/i.test(c))
+    )
+    if (hr < 0) hr = 0
+    setRows(all)
+    setHeaderRow(hr + 1)
+    applyHeader(all, hr + 1)
+  }
+
+  function reset() {
+    setRows([])
+    setSheets([])
+    setSheetIdx(0)
+    setFileName('')
+    setOpening('')
+    setClosing('')
+  }
+
+  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
     setError('')
-    Papa.parse<string[]>(file, {
-      skipEmptyLines: 'greedy',
-      complete: (res) => {
-        const all = (res.data as string[][]).map((r) => r.map((c) => String(c ?? '')))
-        if (all.length < 2) {
-          setError('That file looks empty.')
-          return
+    reset()
+    const lower = file.name.toLowerCase()
+
+    if (lower.endsWith('.csv')) {
+      Papa.parse<string[]>(file, {
+        skipEmptyLines: 'greedy',
+        complete: (res) => {
+          const all = (res.data as string[][]).map((r) => r.map((c) => String(c ?? '')))
+          if (all.length < 2) {
+            setError('That file looks empty.')
+            return
+          }
+          setKind('csv')
+          setFileName(file.name)
+          startWith(all)
+        },
+        error: (err) => setError('Could not read the file: ' + err.message),
+      })
+      return
+    }
+
+    if (lower.endsWith('.xlsx')) {
+      if (file.size > MAX_XLSX_BYTES) {
+        setError('That Excel file is larger than 5 MB. Export a shorter period, or save it as CSV.')
+        return
+      }
+      setReading(true)
+      try {
+        const data = await readWorkbook(await file.arrayBuffer())
+        if (data.length === 0) {
+          setError('That workbook has no visible sheets with data in them.')
+        } else {
+          setKind('xlsx')
+          setSheets(data)
+          setSheetIdx(0)
+          setFileName(file.name)
+          startWith(data[0].rows)
         }
-        // The header is the first row that mentions a date and has several filled cells
-        let hr = all.findIndex(
-          (r, i) => i < 30 && r.filter((c) => c.trim()).length >= 3 && r.some((c) => /date/i.test(c))
+      } catch {
+        setError(
+          'Could not read that Excel file. If it is password-protected, remove the password first, or save it as CSV.'
         )
-        if (hr < 0) hr = 0
-        setRows(all)
-        setFileName(file.name)
-        setHeaderRow(hr + 1)
-        applyHeader(all, hr + 1)
-      },
-      error: (err) => setError('Could not read the file: ' + err.message),
-    })
+      }
+      setReading(false)
+      return
+    }
+
+    if (/\.(xls|xlsm|xlsb)$/.test(lower)) {
+      setError(
+        'Old .xls, macro-enabled (.xlsm) and .xlsb files are not supported. Open it in Excel and choose Save As, then Excel Workbook (.xlsx) or CSV.'
+      )
+      return
+    }
+    setError('Please choose a .csv or .xlsx file.')
+  }
+
+  function changeSheet(i: number) {
+    setSheetIdx(i)
+    setOpening('')
+    setClosing('')
+    startWith(sheets[i].rows)
   }
 
   const parsed = useMemo(() => {
@@ -106,6 +174,10 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
   const moneyOut = Math.round(ordered.filter((t) => t.amount < 0).reduce((s, t) => s + t.amount, 0) * 100) / 100
 
   async function doImport() {
+    if (truncated) {
+      setError('This sheet is too long to import safely. Split it by month, or use a shorter export.')
+      return
+    }
     if (ordered.length === 0) {
       setError('No transactions to import. Check the column choices below.')
       return
@@ -114,14 +186,16 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
     setBusy(true)
 
     const dates = ordered.map((t) => t.txn_date).sort()
+    const label =
+      kind === 'xlsx' ? `${fileName} (${sheets[sheetIdx]?.name ?? ''})`.slice(0, 150) : fileName
     const { data: u } = await supabase.auth.getUser()
     const imp = await supabase
       .from('bank_imports')
       .insert({
         practice_id: practiceId,
         client_id: clientId,
-        source: 'csv',
-        file_name: fileName,
+        source: kind,
+        file_name: label,
         statement_start: dates[0],
         statement_end: dates[dates.length - 1],
         opening_balance: summary.opening,
@@ -171,8 +245,7 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
 
     setBusy(false)
     const dup = keyed.length - inserted
-    setRows([])
-    setFileName('')
+    reset()
     onDone(
       `Imported ${inserted} transactions.` +
         (dup > 0 ? ` ${dup} were already on file and skipped.` : '') +
@@ -197,15 +270,53 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
 
   return (
     <div className="space-y-4">
-      <label className="inline-block cursor-pointer border rounded-lg px-4 py-2 text-sm bg-white hover:bg-gray-50">
-        Choose CSV file
-        <input type="file" accept=".csv,text/csv" onChange={onFile} className="hidden" />
-      </label>
-      {fileName && <span className="ml-3 text-sm text-gray-500">{fileName}</span>}
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="inline-block cursor-pointer border rounded-lg px-4 py-2 text-sm bg-white hover:bg-gray-50">
+          Choose CSV or Excel file
+          <input
+            type="file"
+            accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            onChange={onFile}
+            className="hidden"
+          />
+        </label>
+        {reading && <span className="text-sm text-gray-500">Reading the Excel file...</span>}
+        {fileName && <span className="text-sm text-gray-500">{fileName}</span>}
+      </div>
       {error && <p className="text-red-600 text-sm">{error}</p>}
 
       {rows.length > 0 && (
         <div className="space-y-4">
+          {kind === 'xlsx' && (
+            <div className="grid sm:grid-cols-4 gap-3">
+              {sheets.length > 1 && (
+                <div>
+                  <label className={label}>Sheet</label>
+                  <select
+                    className="border rounded-lg p-2 bg-white text-sm w-full"
+                    value={sheetIdx}
+                    onChange={(e) => changeSheet(Number(e.target.value))}
+                  >
+                    {sheets.map((s, i) => (
+                      <option key={i} value={i}>{s.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <p className="sm:col-span-3 text-xs text-gray-500 self-end">
+                Real Excel dates are read exactly. The day/month setting below only applies to dates stored as text.
+                Row numbers match the row numbers in Excel.
+              </p>
+            </div>
+          )}
+
+          {truncated && (
+            <p className="text-sm bg-red-50 text-red-800 rounded-lg p-3">
+              This sheet has more than {MAX_XLSX_ROWS.toLocaleString()} rows. Only the first {MAX_XLSX_ROWS.toLocaleString()} were read,
+              so it cannot be imported. Split it by month, or use a shorter export.
+            </p>
+          )}
+
           <div className="grid sm:grid-cols-4 gap-3">
             <div>
               <label className={label}>Header row number</label>
@@ -222,7 +333,7 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
               />
             </div>
             <div>
-              <label className={label}>Dates are written as</label>
+              <label className={label}>Dates stored as text are written as</label>
               <select
                 className="border rounded-lg p-2 bg-white text-sm w-full"
                 value={dateFmt}
@@ -285,9 +396,7 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
                 summary.reconciles === true ? 'text-green-700' : summary.reconciles === false ? 'text-red-700' : 'text-gray-500'
               }
             >
-              {summary.reconciles === true
-                ? 'The statement adds up.'
-                : explain(summary)}
+              {summary.reconciles === true ? 'The statement adds up.' : explain(summary)}
             </p>
           </div>
 
@@ -312,7 +421,7 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
 
           <button
             onClick={doImport}
-            disabled={busy || ordered.length === 0}
+            disabled={busy || ordered.length === 0 || truncated}
             className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm disabled:opacity-50"
           >
             {busy ? 'Importing...' : `Import ${ordered.length} transactions`}

@@ -142,9 +142,9 @@ export default function BankPage() {
       {clientId && (
         <>
           <div className="bg-white rounded-xl shadow p-6 space-y-3">
-            <h2 className="font-semibold">Import a CSV</h2>
+            <h2 className="font-semibold">Import a CSV or Excel file</h2>
             <p className="text-sm text-gray-500">
-              Export the statement as CSV from internet banking. Choose the columns, check the preview, and import.
+              Export the statement from internet banking as CSV or Excel (.xlsx). Choose the sheet and columns, check the preview, and import.
             </p>
             <CsvImport
               practiceId={practice.id}

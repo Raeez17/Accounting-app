@@ -61,6 +61,10 @@ export default function UploadClient() {
   if (!data) return <p className="p-10">Loading...</p>
 
   const color = data.practice.brand_color || '#1F6FEB'
+  const allItems = data.periods.flatMap((p) => p.items).filter((i) => i.status !== 'not_applicable')
+  const doneCount = allItems.filter((i) => i.status !== 'pending').length
+  const stillNeeded = allItems.filter((i) => i.status === 'pending')
+  const pct = allItems.length ? Math.round((doneCount / allItems.length) * 100) : 0
 
   return (
     <main className="min-h-screen bg-gray-50">
@@ -73,6 +77,27 @@ export default function UploadClient() {
         <p className="text-gray-700 text-sm">
           Please upload the documents below. A clear photo from your phone or a PDF is fine.
         </p>
+
+        {allItems.length > 0 && (
+          <div className="bg-white rounded-xl shadow p-5 space-y-3">
+            <div className="flex items-center justify-between text-sm">
+              <span className="font-medium">
+                {stillNeeded.length === 0
+                  ? 'Everything has been received. Thank you!'
+                  : `You have sent ${doneCount} of ${allItems.length}`}
+              </span>
+              <span className="text-gray-500">{pct}%</span>
+            </div>
+            <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
+              <div className="h-2 rounded-full" style={{ width: `${pct}%`, backgroundColor: color }} />
+            </div>
+            {stillNeeded.length > 0 && (
+              <p className="text-sm text-gray-600">
+                Still needed: {Array.from(new Set(stillNeeded.map((i) => i.label))).join(', ')}.
+              </p>
+            )}
+          </div>
+        )}
 
         {message && <p className="text-green-700 text-sm">{message}</p>}
         {error && <p className="text-red-600 text-sm">{error}</p>}
