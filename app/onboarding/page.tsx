@@ -10,9 +10,26 @@ export default function OnboardingPage() {
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      if (!data.session) router.replace('/login')
-    })
+    async function check() {
+      const { data } = await supabase.auth.getSession()
+      if (!data.session) {
+        router.replace('/login')
+        return
+      }
+      const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+      if (aal && aal.nextLevel === 'aal2' && aal.currentLevel !== 'aal2') {
+        router.replace('/mfa')
+        return
+      }
+      // Someone who already belongs to a practice does not need to create another
+      const { data: m } = await supabase
+        .from('practice_members')
+        .select('practice_id')
+        .eq('user_id', data.session.user.id)
+        .limit(1)
+      if (m && m.length > 0) router.replace('/dashboard')
+    }
+    check()
   }, [router])
 
   async function handleCreate() {

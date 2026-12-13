@@ -20,6 +20,7 @@ const LINKS = [
   { href: '/anomalies', label: 'Anomalies' },
   { href: '/export', label: 'Export' },
   { href: '/accuracy', label: 'AI accuracy' },
+  { href: '/security', label: 'Security' },
 ]
 
 export default function NavBar() {
@@ -36,6 +37,9 @@ export default function NavBar() {
     <nav className="bg-white border-b px-6 h-14 flex items-center justify-between gap-6">
       <div className="flex items-center gap-6 overflow-x-auto">
         <span className="font-semibold whitespace-nowrap">{practice?.name ?? ''}</span>
+        {practice?.role === 'read_only' && (
+          <span className="text-xs bg-gray-100 text-gray-600 rounded-full px-2 py-1 whitespace-nowrap">Read-only access</span>
+        )}
         <div className="flex gap-1">
           {LINKS.map((l) => {
             const active = pathname === l.href || pathname.startsWith(l.href + '/')

@@ -21,9 +21,18 @@ export function usePractice() {
         router.replace('/login')
         return
       }
+
+      // Two-step verification is set up but not completed in this session
+      const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+      if (aal && aal.nextLevel === 'aal2' && aal.currentLevel !== 'aal2') {
+        router.replace('/mfa')
+        return
+      }
+
       const { data, error } = await supabase
         .from('practice_members')
         .select('practice_id, role, practices(name)')
+        .eq('user_id', s.session.user.id)
         .limit(1)
 
       if (error || !data || data.length === 0) {

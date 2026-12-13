@@ -22,7 +22,7 @@ export async function POST(req: Request) {
       auth: { persistSession: false },
     }
   )
-  const { data: client } = await userClient.from('clients').select('id').eq('id', clientId).maybeSingle()
+  const { data: client } = await userClient.from('clients').select('id, practice_id').eq('id', clientId).maybeSingle()
   if (!client) return NextResponse.json({ ok: false, error: 'Client not found.' }, { status: 404 })
 
   const appUrl = process.env.APP_URL || new URL(req.url).origin
@@ -35,7 +35,10 @@ export async function POST(req: Request) {
       message: { to: b.to, subject: b.subject, body: b.text, missingCount: b.missingCount },
     })
   }
-
+  const { data: role } = await userClient.rpc('my_role', { p_practice: client.practice_id })
+  if (!['owner', 'manager'].includes(String(role))) {
+    return NextResponse.json({ ok: false, error: 'Your role does not allow sending reminders.' }, { status: 403 })
+  }
   const result = await sendReminder(clientId, 'manual', appUrl)
   return NextResponse.json(result)
 }

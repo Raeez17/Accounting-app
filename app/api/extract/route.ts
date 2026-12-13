@@ -31,6 +31,10 @@ export async function POST(req: Request) {
     .eq('id', documentId)
     .maybeSingle()
   if (!doc) return NextResponse.json({ ok: false, error: 'Document not found.' }, { status: 404 })
+  const { data: role } = await userClient.rpc('my_role', { p_practice: doc.practice_id })
+  if (!['owner', 'manager', 'reviewer'].includes(String(role))) {
+    return NextResponse.json({ ok: false, error: 'Your role does not allow this.' }, { status: 403 })
+  }
 
   // Daily safety cap per practice
   const limit = Number(process.env.AI_DAILY_LIMIT || 200)

@@ -26,6 +26,12 @@ export async function POST(req: Request) {
     .limit(1)
     .maybeSingle()
   if (!member) return NextResponse.json({ ok: false, error: 'No practice found.' }, { status: 403 })
+  if (body?.dryRun === false) {
+    const { data: role } = await userClient.rpc('my_role', { p_practice: member.practice_id })
+    if (!['owner', 'manager'].includes(String(role))) {
+      return NextResponse.json({ ok: false, error: 'Your role does not allow running the chasing.' }, { status: 403 })
+    }
+  }
 
   const appUrl = process.env.APP_URL || new URL(req.url).origin
   const result = await runScheduler({
