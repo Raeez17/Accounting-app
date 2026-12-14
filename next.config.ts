@@ -25,6 +25,13 @@ const nextConfig: NextConfig = {
     ]
     return [
       { source: '/:path*', headers: common },
+      {
+        source: '/join',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+        ],
+      },
       // Client upload links contain a secret, so never leak them in a Referer header
       {
         source: '/u/:path*',

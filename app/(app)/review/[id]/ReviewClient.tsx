@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import { usePractice } from '@/lib/usePractice'
 import { checkItem, toNum } from '@/lib/validate'
+import { canWrite } from '@/lib/roles'
 
 type Doc = {
   id: string
@@ -270,6 +271,7 @@ export default function ReviewClient() {
   if (!doc) return <p className="p-10 text-red-600">{error || 'Loading...'}</p>
 
   const status = doc.extracted_items?.status
+  const canEdit = canWrite(practice.role)
   const isBank = form.doc_type === 'bank_statement'
   const isPdf = doc.mime_type === 'application/pdf'
   const input = 'w-full border rounded-lg p-2 bg-white'
@@ -292,7 +294,7 @@ export default function ReviewClient() {
         <div className="flex gap-3">
           <button
             onClick={readWithAi}
-            disabled={reading || status === 'approved' || status === 'rejected'}
+            disabled={reading || !canEdit ||status === 'approved' || status === 'rejected'}
             className="bg-blue-600 text-white rounded-lg px-3 py-2 text-sm disabled:opacity-50"
           >
             {reading ? 'Reading...' : 'Read with AI'}
@@ -326,6 +328,11 @@ export default function ReviewClient() {
 
         {/* Form */}
         <div className="bg-white rounded-xl shadow p-5 space-y-4 overflow-auto h-[calc(100vh-170px)]">
+          {!canEdit && (
+            <p className="text-sm bg-gray-100 text-gray-700 rounded-lg p-3">
+              You have read-only access, so you can look at this document but not approve or change it.
+            </p>
+          )}
           {message && <p className="text-green-700 text-sm">{message}</p>}
           {error && <p className="text-red-600 text-sm">{error}</p>}
           {doc.extracted_items?.source === 'ai' && (
@@ -417,21 +424,21 @@ export default function ReviewClient() {
           <div className="flex flex-wrap gap-3 pt-1">
             <button
               onClick={() => save('approved', true)}
-              disabled={saving}
+              disabled={saving || !canEdit}
               className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm disabled:opacity-50"
             >
               {flags.length === 0 ? 'Approve and next' : 'Approve anyway and next'}
             </button>
             <button
               onClick={() => save('needs_review', false)}
-              disabled={saving}
+              disabled={saving || !canEdit}
               className="border rounded-lg px-4 py-2 text-sm bg-white disabled:opacity-50"
             >
               Save draft
             </button>
             <button
               onClick={() => save('rejected', true)}
-              disabled={saving}
+              disabled={saving || !canEdit}
               className="border border-red-300 text-red-700 rounded-lg px-4 py-2 text-sm bg-white disabled:opacity-50"
             >
               Reject

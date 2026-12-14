@@ -4,6 +4,7 @@ import Link from 'next/link'
 import Papa from 'papaparse'
 import { supabase } from '@/lib/supabase'
 import { usePractice } from '@/lib/usePractice'
+import { canManage } from '@/lib/roles'
 
 type Client = {
   id: string
@@ -109,15 +110,17 @@ export default function ClientsPage() {
     <main className="p-8 space-y-4 max-w-6xl mx-auto">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">Clients</h1>
-        <div className="flex gap-3">
-          <label className="cursor-pointer border rounded-lg px-3 py-2 text-sm bg-white hover:bg-gray-50">
-            Import CSV
-            <input type="file" accept=".csv" onChange={handleCsv} className="hidden" />
-          </label>
-          <Link href="/clients/new" className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm">
-            + Add client
-          </Link>
-        </div>
+        {canManage(practice.role) && (
+          <div className="flex gap-3">
+            <label className="cursor-pointer border rounded-lg px-3 py-2 text-sm bg-white hover:bg-gray-50">
+              Import CSV
+              <input type="file" accept=".csv" onChange={handleCsv} className="hidden" />
+            </label>
+            <Link href="/clients/new" className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm">
+              + Add client
+            </Link>
+          </div>
+        )}
       </div>
 
       {message && <p className="text-green-700 text-sm">{message}</p>}

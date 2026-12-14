@@ -21,6 +21,11 @@ export default function OnboardingPage() {
         router.replace('/mfa')
         return
       }
+      // Someone arriving from an invitation should join that practice, not create a new one
+      if (sessionStorage.getItem('invite_code')) {
+        router.replace('/join')
+        return
+      }
       // Someone who already belongs to a practice does not need to create another
       const { data: m } = await supabase
         .from('practice_members')

@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import { usePractice } from '@/lib/usePractice'
 import ClientForm, { ClientValues } from '@/components/ClientForm'
-
+import { canManage, canWrite } from '@/lib/roles'
 type Period = {
   id: string
   start_date: string
@@ -134,14 +134,16 @@ export default function ClientWorkspace() {
             {!client.active && <span className="ml-3 text-sm text-gray-500">(inactive)</span>}
             {client.chasing_paused && <span className="ml-3 text-sm text-amber-700">(reminders paused)</span>}
           </h1>
-          <div className="flex gap-4 text-sm">
-            <button onClick={() => setEditing(!editing)} className="text-blue-600">
-              {editing ? 'Close editor' : 'Edit details'}
-            </button>
-            <button onClick={toggleActive} className="text-gray-600">
-              {client.active ? 'Deactivate' : 'Reactivate'}
-            </button>
-          </div>
+          {canManage(practice.role) && (
+            <div className="flex gap-4 text-sm">
+              <button onClick={() => setEditing(!editing)} className="text-blue-600">
+                {editing ? 'Close editor' : 'Edit details'}
+              </button>
+              <button onClick={toggleActive} className="text-gray-600">
+                {client.active ? 'Deactivate' : 'Reactivate'}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -227,6 +229,7 @@ export default function ClientWorkspace() {
                     <select
                       className="border rounded-lg p-1 text-sm bg-white"
                       value={i.status}
+                      disabled={!canWrite(practice.role)}
                       onChange={(e) => setItemStatus(i.id, e.target.value)}
                     >
                       {STATUSES.map((s) => <option key={s.v} value={s.v}>{s.l}</option>)}
