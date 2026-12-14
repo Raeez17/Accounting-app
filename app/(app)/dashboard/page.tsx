@@ -266,16 +266,22 @@ export default function DashboardPage() {
     ? (stats.remindersSent * remN + stats.aiApproved * docN) / 60
     : 0
 
-  const card = 'bg-white rounded-xl shadow p-5'
+  const card = 'dashboard-card'
   const input = 'border rounded-lg p-2 bg-white w-20 text-sm'
 
   return (
-    <main className="max-w-6xl mx-auto p-8 space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold">{practice.name}</h1>
-        <p className="text-sm text-gray-500">
-          {practice.email} · {practice.role}
-        </p>
+    <main className="dashboard-page max-w-[1320px] mx-auto px-8 py-7 space-y-6">
+      <div className="flex items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-[0.12em] text-[#6f6680] mb-2">Practice overview</p>
+          <h1 className="text-[28px] leading-tight font-semibold text-[#111111]">{practice.name}</h1>
+          <p className="text-sm text-[#777080] mt-1">
+            {practice.email}
+          </p>
+        </div>
+        <div className="hidden sm:block rounded-full border border-[#e8e4ef] bg-white px-3 py-1.5 text-xs text-[#777080]">
+          {today ? new Date(today + 'T12:00:00').toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }) : 'Today'}
+        </div>
       </div>
 
       {error && <p className="text-red-600 text-sm">{error}</p>}
