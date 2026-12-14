@@ -17,6 +17,7 @@ const LINKS = [
   { href: '/links', label: 'Upload links' },
   { href: '/categorise', label: 'Categorise' },
   { href: '/categories', label: 'Categories' },
+  { href: '/report', label: 'Report' },
   { href: '/anomalies', label: 'Anomalies' },
   { href: '/export', label: 'Export' },
   { href: '/accuracy', label: 'AI accuracy' },

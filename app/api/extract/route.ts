@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { extractDocument } from '@/lib/extract'
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
+import { check, blocked } from '@/lib/rateLimit'
 
 export const maxDuration = 60
 
@@ -35,6 +36,8 @@ export async function POST(req: Request) {
   if (!['owner', 'manager', 'reviewer'].includes(String(role))) {
     return NextResponse.json({ ok: false, error: 'Your role does not allow this.' }, { status: 403 })
   }
+  const rl = blocked(await check('ai:' + doc.practice_id, 120, 3600))
+  if (rl) return rl
 
   // Daily safety cap per practice
   const limit = Number(process.env.AI_DAILY_LIMIT || 200)

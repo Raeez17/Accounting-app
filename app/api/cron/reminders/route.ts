@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { runScheduler } from '@/lib/scheduler'
+import { cleanupUploads } from '@/lib/uploadCleanup'
 
 export const maxDuration = 60
 
@@ -10,5 +11,11 @@ export async function GET(req: Request) {
   }
   const appUrl = process.env.APP_URL || new URL(req.url).origin
   const result = await runScheduler({ dryRun: false, respectEnabled: true, appUrl })
-  return NextResponse.json(result)
+  let cleanup: { removed: number } | null = null
+  try {
+    cleanup = await cleanupUploads()
+  } catch (e: any) {
+    console.error('cron: cleanup error ->', e?.message)
+  }
+  return NextResponse.json({ ...result, cleanup })
 }

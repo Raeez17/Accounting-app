@@ -3,6 +3,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { createClient } from '@supabase/supabase-js'
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
 import { friendlyError } from '@/lib/extract'
+import { check, blocked } from '@/lib/rateLimit'
 import { Txn, explain, orderChronological, summarise, withKeys } from '@/lib/bank'
 
 export const maxDuration = 60
@@ -98,6 +99,8 @@ export async function POST(req: Request) {
   if (!['owner', 'manager', 'reviewer'].includes(String(role))) {
     return NextResponse.json({ ok: false, error: 'Your role does not allow this.' }, { status: 403 })
   }
+  const rl = blocked(await check('bank:' + doc.practice_id, 30, 3600))
+  if (rl) return rl
   const { data: who } = await userClient.auth.getUser()
 
   const { count: already } = await supabaseAdmin
