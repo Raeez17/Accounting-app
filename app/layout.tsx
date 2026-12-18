@@ -9,8 +9,9 @@ const inter = Inter({
 })
 
 export const metadata: Metadata = {
-  title: 'Accounting platform',
-  description: 'Client document collection for accounting practices',
+  title: 'Accura | Accounting Workspace',
+  description:
+    'AI-powered bookkeeping and accounting workspace for accounting practices.',
 }
 
 export default function RootLayout({

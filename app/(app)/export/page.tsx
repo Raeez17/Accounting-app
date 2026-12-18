@@ -848,7 +848,7 @@ export default function ExportPage() {
               {kind === 'documents' ? (
                 <>
                   <label className="export-check-option"><input type="checkbox" checked={onlyNew} onChange={(event) => setOnlyNew(event.target.checked)} /><span><strong>Only items not exported before</strong><small>Previously exported documents are excluded from this file.</small></span></label>
-                  <label className="export-check-option"><input type="checkbox" checked={markExported} onChange={(event) => setMarkExported(event.target.checked)} /><span><strong>Mark documents as exported after download</strong><small>This tracks preparation only. Raeez cannot confirm import into other software.</small></span></label>
+                  <label className="export-check-option"><input type="checkbox" checked={markExported} onChange={(event) => setMarkExported(event.target.checked)} /><span><strong>Mark documents as exported after download</strong><small>This tracks preparation only. Accura cannot confirm import into other software.</small></span></label>
                 </>
               ) : (
                 <label className="export-check-option"><input type="checkbox" checked={skipBad} onChange={(event) => setSkipBad(event.target.checked)} /><span><strong>Exclude transactions from statements that do not add up</strong><small>Available bank transactions otherwise remain unchanged.</small></span></label>

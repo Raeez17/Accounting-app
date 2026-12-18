@@ -212,8 +212,8 @@ export default function DashboardPage() {
 
   const maxVolume = Math.max(1, ...monthly.map((month) => month.total))
   const greeting = currentHour !== null
-    ? `${currentHour < 12 ? 'Good morning' : currentHour < 18 ? 'Good afternoon' : 'Good evening'}, Raeez.`
-    : 'Welcome, Raeez.'
+    ? `${currentHour < 12 ? 'Good morning' : currentHour < 18 ? 'Good afternoon' : 'Good evening'}`
+    : 'Welcome.'
 
   if (!practice) return <p className="p-10">Loading...</p>
 

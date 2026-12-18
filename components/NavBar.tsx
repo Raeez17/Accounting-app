@@ -112,10 +112,10 @@ export default function NavBar() {
     <>
       <aside className={'app-sidebar' + (collapsed ? ' collapsed' : '')}>
         <div className="brand">
-          <div className="brand-mark">R</div>
+          <div className="brand-mark">A</div>
           <div className="brand-copy">
-            <p className="brand-name">Raeez Bookkeeping</p>
-            <p className="brand-caption">Accounting workspace</p>
+            <p className="brand-name">Accura</p>
+            <p className="brand-caption">Accounting & financial intelligence</p>
           </div>
           <button className="sidebar-toggle" onClick={toggleSidebar} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
             {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}

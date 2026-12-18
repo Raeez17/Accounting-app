@@ -57,20 +57,22 @@ export default function OnboardingPage() {
     <main className="auth-page">
       <section className="auth-card" aria-labelledby="auth-title">
         <div className="auth-brand">
-          <span className="auth-brand-mark" aria-hidden="true">R</span>
-          <span>Raeez Bookkeeping</span>
+          <span className="auth-brand-mark" aria-hidden="true">A</span>
+          <span>Accura</span>
         </div>
         <div className="auth-heading">
           <p>GET STARTED</p>
           <h1 id="auth-title">Set up your practice</h1>
-          <span>This is the name your clients will see on reminders and upload links.</span>
+          <span>
+            Enter your accounting practice's name. Your clients will see it on document requests and reminders.
+          </span>
         </div>
         <label className="auth-field">
           <span>Practice name</span>
           <input
             autoComplete="organization"
             required
-            placeholder="e.g. Smith & Co Bookkeeping"
+            placeholder="e.g. Smith & Co Accountants"
             value={name}
             onChange={(event) => setName(event.target.value)}
           />

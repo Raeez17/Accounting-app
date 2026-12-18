@@ -65,13 +65,13 @@ export default function JoinPage() {
   const box = 'auth-page'
   const card = 'auth-card'
 
-  if (state === 'loading') return <main className={box}><section className={`${card} auth-card-loading`}><div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">R</span><span>Raeez Bookkeeping</span></div><p>Checking your invitation…</p></section></main>
+  if (state === 'loading') return <main className={box}><section className={`${card} auth-card-loading`}><div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">A</span><span>Accura</span></div><p>Checking your invitation…</p></section></main>
 
   if (state === 'nocode') {
     return (
       <main className={box}>
         <div className={card}>
-          <div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">R</span><span>Raeez Bookkeeping</span></div>
+          <div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">A</span><span>Accura</span></div>
           <div className="auth-heading">
             <p>INVITATION</p>
             <h1>Invitation not found</h1>
@@ -88,7 +88,7 @@ export default function JoinPage() {
     return (
       <main className={box}>
         <div className={card}>
-          <div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">R</span><span>Raeez Bookkeeping</span></div>
+          <div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">A</span><span>Accura</span></div>
           <div className="auth-heading">
             <p>PRACTICE INVITATION</p>
             <h1>You have been invited</h1>
@@ -108,7 +108,7 @@ export default function JoinPage() {
   return (
     <main className={box}>
       <div className={card}>
-        <div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">R</span><span>Raeez Bookkeeping</span></div>
+        <div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">A</span><span>Accura</span></div>
         <div className="auth-heading">
           <p>PRACTICE INVITATION</p>
           <h1>Join the practice</h1>

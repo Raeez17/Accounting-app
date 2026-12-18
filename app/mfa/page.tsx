@@ -59,8 +59,8 @@ export default function MfaPage() {
     <main className="auth-page">
       <section className="auth-card" aria-labelledby="auth-title">
         <div className="auth-brand">
-          <span className="auth-brand-mark" aria-hidden="true">R</span>
-          <span>Raeez Bookkeeping</span>
+          <span className="auth-brand-mark" aria-hidden="true">A</span>
+          <span>Accura</span>
         </div>
         <div className="auth-heading">
           <p>ACCOUNT SECURITY</p>

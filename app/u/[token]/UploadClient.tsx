@@ -141,7 +141,7 @@ export default function UploadClient() {
       <main className="client-upload-page">
         <section className="client-upload-state">
           <span className="client-upload-state-icon"><LockKeyhole size={22} /></span>
-          <p className="client-upload-brand">RAEEZ BOOKKEEPING</p>
+          <p className="client-upload-brand">ACCURA</p>
           <h1>This upload link is no longer active</h1>
           <p>Please contact your accountant to request a new link.</p>
         </section>
@@ -153,7 +153,7 @@ export default function UploadClient() {
       <main className="client-upload-page">
         <section className="client-upload-state">
           <span className="client-upload-state-icon warning"><CircleAlert size={22} /></span>
-          <p className="client-upload-brand">RAEEZ BOOKKEEPING</p>
+          <p className="client-upload-brand">ACCURA</p>
           <h1>We can’t load your upload page right now</h1>
           <p>Please wait a few minutes, then try again.</p>
           <button type="button" className="client-upload-button" onClick={() => void load()}>Try again</button>
@@ -172,7 +172,7 @@ export default function UploadClient() {
     <main className="client-upload-page" style={{ '--client-brand': color } as React.CSSProperties}>
       <header className="client-upload-header">
         <div className="client-upload-header-inner">
-          <div className="client-upload-wordmark"><span><FileCheck2 size={17} /></span><strong>Raeez Bookkeeping</strong></div>
+          <div className="client-upload-wordmark"><span><FileCheck2 size={17} /></span><strong>Accura</strong></div>
           <div className="client-upload-secure"><ShieldCheck size={14} />Secure document collection</div>
         </div>
       </header>

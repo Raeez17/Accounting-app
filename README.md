@@ -1,36 +1,121 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Accura
 
-## Getting Started
+**AI-powered bookkeeping and accounting workspace for accounting practices.**
 
-First, run the development server:
+Accura helps accounting practices manage client bookkeeping workflows in one place — from collecting financial documents and extracting information with AI to reviewing records, reconciling transactions and preparing reports.
+
+## Features
+
+- **Client management** — Manage clients and their bookkeeping information.
+- **Checklists** — Generate monthly document checklists for clients and track outstanding items.
+- **Document collection** — Collect and securely store bookkeeping documents through upload workflows.
+- **AI document extraction** — Extract relevant financial information from uploaded documents.
+- **Document review** — Review, correct and approve AI-extracted information.
+- **Bank imports** — Import bank transaction data for bookkeeping.
+- **Reconciliation** — Match bank transactions to supporting invoices, receipts and other documents.
+- **Categorisation** — Assign bookkeeping categories to transactions and create categorisation rules.
+- **Anomaly detection** — Identify potential inconsistencies between bank transactions and supporting records.
+- **Reporting and exports** — Generate bookkeeping reports and export financial data.
+- **Document chasing** — Manage reminders for outstanding client documents.
+- **Templates** — Create reusable document checklist templates.
+- **Practice management** — Manage team access, security settings and AI extraction accuracy.
+
+## Technology stack
+
+| Area | Technology |
+|---|---|
+| Frontend | Next.js, React, TypeScript |
+| Styling | Tailwind CSS |
+| Backend | Next.js server-side functionality |
+| Database | Supabase |
+| Authentication | Supabase Auth |
+| File storage | Supabase Storage |
+| AI document extraction | Anthropic API |
+| Email delivery | Resend |
+| Spreadsheet exports | ExcelJS |
+| CSV processing | PapaParse |
+| Icons | Lucide React |
+
+## Getting started
+
+### Requirements
+
+- Node.js and npm
+- A Supabase project
+- An Anthropic API key
+- A Resend account and API key for email functionality
+
+### Installation
+
+Clone the repository:
+
+```bash
+git clone <repository-url>
+cd accounting-app
+```
+
+Install dependencies:
+
+```bash
+npm install
+```
+
+Create a `.env.local` file in the project root and configure the required environment variables.
+
+### Environment variables
+
+| Variable | Purpose |
+|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase public/anonymous key |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-side Supabase service-role key |
+| `EMAIL_MODE` | Controls the application's email sending mode |
+| `RESEND_API_KEY` | Resend API key for email delivery |
+| `EMAIL_FROM` | Sender address used for outgoing emails |
+| `EMAIL_TEST_TO` | Test recipient address for email testing |
+| `CRON_SECRET` | Secret used to protect scheduled task endpoints |
+| `ANTHROPIC_API_KEY` | Anthropic API key for AI document extraction |
+| `ANTHROPIC_MODEL` | Anthropic model used for extraction |
+| `AI_DAILY_LIMIT` | Daily AI usage limit |
+
+**Security:** Never commit `.env.local` or expose secret keys in frontend code. In particular, `SUPABASE_SERVICE_ROLE_KEY`, `ANTHROPIC_API_KEY`, `RESEND_API_KEY` and `CRON_SECRET` must remain private.
+
+## Running the application
+
+Start the local development server:
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3000](http://localhost:3000).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Available commands
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm run dev
+```
+Starts the development server.
 
-## Learn More
+```bash
+npm run build
+```
+Creates a production build.
 
-To learn more about Next.js, take a look at the following resources:
+```bash
+npm run start
+```
+Starts the production server.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+npm run lint
+```
+Runs ESLint.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Project status
 
-## Deploy on Vercel
+Accura is under active development. Features, workflows and infrastructure may change as the platform evolves.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Security
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Accura handles sensitive client financial information. Environment secrets, database access policies, authentication, file permissions and audit logging must be handled carefully throughout development and deployment.

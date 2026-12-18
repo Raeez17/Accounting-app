@@ -35,13 +35,17 @@ export default function LoginPage() {
     <main className="auth-page">
       <section className="auth-card" aria-labelledby="auth-title">
         <div className="auth-brand">
-          <span className="auth-brand-mark" aria-hidden="true">R</span>
-          <span>Raeez Bookkeeping</span>
+          <span className="auth-brand-mark" aria-hidden="true">A</span>
+          <span>Accura</span>
         </div>
         <div className="auth-heading">
           <p>YOUR PRACTICE WORKSPACE</p>
           <h1 id="auth-title">{mode === 'login' ? 'Log in' : 'Create your account'}</h1>
-          <span>{mode === 'login' ? 'Sign in to continue to your bookkeeping workspace.' : 'Set up your account to get started.'}</span>
+          <span>
+            {mode === 'login'
+              ? 'Sign in to access your accounting workspace.'
+              : 'Create your account to get started with Accura.'}
+          </span>
         </div>
         <form className="auth-form" onSubmit={handleSubmit}>
           <label className="auth-field">
@@ -73,7 +77,7 @@ export default function LoginPage() {
           </button>
         </form>
         <div className="auth-switch">
-          <span>{mode === 'login' ? 'New to Raeez?' : 'Already have an account?'}</span>
+          <span>{mode === 'login' ? 'New to Accura?' : 'Already have an account?'}</span>
           <button
             type="button"
             onClick={() => {
