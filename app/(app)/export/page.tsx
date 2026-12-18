@@ -36,6 +36,18 @@ import {
   toCsv,
 } from '@/lib/exportFormat'
 
+type ExportHistoryRow = {
+  id: string
+  user_id: string | null
+  entity: string | null
+  created_at: string
+  details: {
+    tracking_status?: string
+    format?: string
+    rows?: number
+  } | null
+}
+
 type Saved = {
   id: string
   name: string
@@ -284,25 +296,40 @@ export default function ExportPage() {
 
   useEffect(() => {
     if (!practice) return
+
     let active = true
+
     setClientsLoading(true)
     setClientsError('')
-    supabase
-      .from('clients')
-      .select('id, name')
-      .eq('active', true)
-      .order('name')
-      .then(({ data, error: clientsLoadError }) => {
+
+    const loadClients = async () => {
+      try {
+        const { data, error: clientsLoadError } = await supabase
+          .from('clients')
+          .select('id, name')
+          .eq('active', true)
+          .order('name')
+
         if (!active) return
-        if (clientsLoadError) setClientsError('Could not load clients. Please try again.')
-        else setClients(data ?? [])
-      })
-      .catch(() => {
-        if (active) setClientsError('Could not load clients. Please try again.')
-      })
-      .finally(() => {
-        if (active) setClientsLoading(false)
-      })
+
+        if (clientsLoadError) {
+          setClientsError('Could not load clients. Please try again.')
+        } else {
+          setClients(data ?? [])
+        }
+      } catch {
+        if (active) {
+          setClientsError('Could not load clients. Please try again.')
+        }
+      } finally {
+        if (active) {
+          setClientsLoading(false)
+        }
+      }
+    }
+
+    void loadClients()
+
     return () => {
       active = false
     }
