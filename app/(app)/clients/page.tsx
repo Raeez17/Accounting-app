@@ -1,7 +1,20 @@
 'use client'
-import { useCallback, useEffect, useState } from 'react'
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import Papa from 'papaparse'
+import {
+  Check,
+  Mail,
+  MoreHorizontal,
+  Phone,
+  Search,
+  Upload,
+  UserPlus,
+  Users,
+  X,
+  CircleAlert,
+} from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { usePractice } from '@/lib/usePractice'
 import { canManage } from '@/lib/roles'
@@ -18,21 +31,45 @@ type Client = {
   chasing_paused: boolean
 }
 
+type ImportRow = {
+  practice_id: string
+  name: string
+  contact_name: string | null
+  email: string | null
+  phone: string | null
+  preferred_channel: string
+  period_type: string
+  duplicate: boolean
+}
+
 export default function ClientsPage() {
   const practice = usePractice()
   const [clients, setClients] = useState<Client[]>([])
   const [search, setSearch] = useState('')
   const [showInactive, setShowInactive] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [importPreview, setImportPreview] = useState<ImportRow[]>([])
+  const [importFileName, setImportFileName] = useState('')
+  const [openActions, setOpenActions] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
+
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search).get('search')
+    if (query) setSearch(query)
+  }, [])
 
   const load = useCallback(async () => {
+    setLoading(true)
+    setError('')
     const { data, error } = await supabase
       .from('clients')
       .select('id, name, contact_name, email, phone, preferred_channel, period_type, active, chasing_paused')
       .order('name')
     if (error) setError(error.message)
     else setClients((data as Client[]) ?? [])
+    setLoading(false)
   }, [])
 
   useEffect(() => {
@@ -44,134 +81,284 @@ export default function ClientsPage() {
     if (!file || !practice) return
     setError('')
     setMessage('')
+    setImportPreview([])
+    setImportFileName(file.name)
 
     Papa.parse<Record<string, string>>(file, {
       header: true,
       skipEmptyLines: true,
-      transformHeader: (h) => h.trim().toLowerCase(),
-      complete: async (result) => {
+      transformHeader: (header) => header.trim().toLowerCase(),
+      complete: (result) => {
         const channels = ['whatsapp', 'email', 'sms']
         const periods = ['monthly', 'quarterly']
+        const rows: ImportRow[] = []
         let skipped = 0
 
-        const rows = result.data
-          .map((r) => {
-            const name = (r['name'] ?? '').trim()
-            if (!name) {
-              skipped++
-              return null
-            }
-            const ch = (r['preferred_channel'] ?? '').trim().toLowerCase()
-            const pt = (r['period_type'] ?? '').trim().toLowerCase()
-            return {
-              practice_id: practice.id,
-              name,
-              contact_name: (r['contact_name'] ?? '').trim() || null,
-              email: (r['email'] ?? '').trim() || null,
-              phone: (r['phone'] ?? '').trim() || null,
-              preferred_channel: channels.includes(ch) ? ch : 'whatsapp',
-              period_type: periods.includes(pt) ? pt : 'monthly',
-            }
+        for (const record of result.data) {
+          const name = (record.name ?? '').trim()
+          if (!name) {
+            skipped++
+            continue
+          }
+          const email = (record.email ?? '').trim() || null
+          const phone = (record.phone ?? '').trim() || null
+          const channel = (record.preferred_channel ?? '').trim().toLowerCase()
+          const period = (record.period_type ?? '').trim().toLowerCase()
+          const duplicate = clients.some((client) =>
+            client.name.trim().toLowerCase() === name.toLowerCase() ||
+            (email && client.email?.trim().toLowerCase() === email.toLowerCase())
+          )
+          rows.push({
+            practice_id: practice.id,
+            name,
+            contact_name: (record.contact_name ?? '').trim() || null,
+            email,
+            phone,
+            preferred_channel: channels.includes(channel) ? channel : 'whatsapp',
+            period_type: periods.includes(period) ? period : 'monthly',
+            duplicate,
           })
-          .filter(Boolean)
+        }
 
         if (rows.length === 0) {
           setError('No valid rows found. Make sure the file has a "name" column.')
+          setImportFileName('')
           return
         }
-        const { error } = await supabase.from('clients').insert(rows as any[])
-        if (error) {
-          setError('Import failed: ' + error.message)
-          return
-        }
-        setMessage(`Imported ${rows.length} clients.` + (skipped ? ` Skipped ${skipped} rows with no name.` : ''))
-        load()
+        setImportPreview(rows)
+        if (skipped > 0) setMessage(`${skipped} row${skipped === 1 ? '' : 's'} without a name will be skipped.`)
       },
-      error: (err) => setError('Could not read the file: ' + err.message),
+      error: (parseError) => setError(`Could not read the file: ${parseError.message}`),
     })
     e.target.value = ''
   }
 
-  const visible = clients.filter((c) => {
-    if (!showInactive && !c.active) return false
-    const q = search.toLowerCase()
-    return (
-      !q ||
-      c.name.toLowerCase().includes(q) ||
-      (c.contact_name ?? '').toLowerCase().includes(q) ||
-      (c.email ?? '').toLowerCase().includes(q) ||
-      (c.phone ?? '').includes(q)
-    )
-  })
+  async function confirmImport() {
+    if (!practice || !importPreview.length) return
+    const newRows = importPreview.filter((row) => !row.duplicate)
+    if (newRows.length === 0) {
+      setError('There are no new clients to import.')
+      return
+    }
+    setImporting(true)
+    setError('')
+    const { error } = await supabase
+      .from('clients')
+      .insert(newRows.map(({ duplicate: _duplicate, ...row }) => row))
+    setImporting(false)
+    if (error) {
+      setError(`Import failed: ${error.message}`)
+      return
+    }
+    setMessage(`Imported ${newRows.length} client${newRows.length === 1 ? '' : 's'}.`)
+    setImportPreview([])
+    setImportFileName('')
+    load()
+  }
+
+  async function togglePaused(client: Client) {
+    setError('')
+    const { error } = await supabase
+      .from('clients')
+      .update({ chasing_paused: !client.chasing_paused })
+      .eq('id', client.id)
+    if (error) setError(error.message)
+    else {
+      setOpenActions(null)
+      load()
+    }
+  }
+
+  const visible = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    return clients.filter((client) => {
+      if (!showInactive && !client.active) return false
+      if (!query) return true
+      return (
+        client.name.toLowerCase().includes(query) ||
+        (client.contact_name ?? '').toLowerCase().includes(query) ||
+        (client.email ?? '').toLowerCase().includes(query) ||
+        (client.phone ?? '').includes(query)
+      )
+    })
+  }, [clients, search, showInactive])
+
+  const activeCount = clients.filter((client) => client.active).length
 
   if (!practice) return <p className="p-10">Loading...</p>
 
   return (
-    <main className="p-8 space-y-4 max-w-6xl mx-auto">
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Clients</h1>
+    <main className="clients-page">
+      <section className="clients-header">
+        <div>
+          <p className="clients-eyebrow">Workspace</p>
+          <h1>Clients</h1>
+          <p>Manage your clients and their bookkeeping information.</p>
+        </div>
         {canManage(practice.role) && (
-          <div className="flex gap-3">
-            <label className="cursor-pointer border rounded-lg px-3 py-2 text-sm bg-white hover:bg-gray-50">
+          <div className="clients-actions">
+            <label className="secondary-button">
+              <Upload size={16} />
               Import CSV
-              <input type="file" accept=".csv" onChange={handleCsv} className="hidden" />
+              <input type="file" accept=".csv,text/csv" onChange={handleCsv} hidden />
             </label>
-            <Link href="/clients/new" className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm">
-              + Add client
+            <Link href="/clients/new" className="primary-button">
+              <UserPlus size={16} />
+              Add client
             </Link>
           </div>
         )}
-      </div>
+      </section>
 
-      {message && <p className="text-green-700 text-sm">{message}</p>}
-      {error && <p className="text-red-600 text-sm">{error}</p>}
+      {(message || error) && (
+        <div className={error ? 'clients-alert error' : 'clients-alert success'} role="alert">
+          {error ? <CircleAlert size={16} /> : <Check size={16} />}
+          <span>{error || message}</span>
+          <button type="button" onClick={() => { setError(''); setMessage('') }} aria-label="Dismiss">
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
-      <div className="flex items-center gap-4">
-        <input
-          className="border rounded-lg p-2 w-full max-w-sm bg-white"
-          placeholder="Search name, contact, email or phone"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <label className="text-sm text-gray-600 flex items-center gap-2">
-          <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />
-          Show inactive
+      {importPreview.length > 0 && (
+        <section className="import-preview">
+          <div className="import-preview-header">
+            <div>
+              <p className="import-title">Import preview</p>
+              <p>{importFileName} · {importPreview.length} rows · {importPreview.filter((row) => row.duplicate).length} possible duplicate(s)</p>
+            </div>
+            <button type="button" onClick={() => { setImportPreview([]); setImportFileName('') }} aria-label="Close import preview">
+              <X size={16} />
+            </button>
+          </div>
+          <div className="import-preview-table">
+            <table>
+              <thead><tr><th>Client</th><th>Contact</th><th>Email</th><th>Status</th></tr></thead>
+              <tbody>
+                {importPreview.slice(0, 5).map((row, index) => (
+                  <tr key={`${row.name}-${index}`}>
+                    <td>{row.name}</td>
+                    <td>{row.contact_name || '—'}</td>
+                    <td>{row.email || '—'}</td>
+                    <td>{row.duplicate ? <span className="status-chip warning">Possible duplicate</span> : <span className="status-chip success">Ready</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="import-preview-footer">
+            <span>{importPreview.filter((row) => !row.duplicate).length} new client(s) will be imported.</span>
+            <button type="button" className="secondary-button" onClick={() => setImportPreview([])}>Cancel</button>
+            <button type="button" className="primary-button" onClick={confirmImport} disabled={importing}>
+              {importing ? 'Importing...' : 'Confirm import'}
+            </button>
+          </div>
+        </section>
+      )}
+
+      <section className="clients-toolbar">
+        <label className="client-search">
+          <Search size={16} />
+          <input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search name, contact, email or phone"
+            aria-label="Search clients"
+          />
+          {search && (
+            <button type="button" onClick={() => setSearch('')} aria-label="Clear search">
+              <X size={14} />
+            </button>
+          )}
         </label>
-        <span className="text-sm text-gray-500">{visible.length} shown</span>
-      </div>
+        <label className="inactive-filter">
+          <input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} />
+          <span>Show inactive</span>
+        </label>
+        <span className="client-count">
+          {visible.length} {visible.length === 1 ? 'client' : 'clients'}
+          {!showInactive && activeCount !== visible.length ? ` · ${activeCount} active` : ''}
+        </span>
+      </section>
 
-      <div className="bg-white rounded-xl shadow overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="text-left text-gray-500 border-b">
-            <tr>
-              <th className="p-3">Client</th>
-              <th className="p-3">Contact</th>
-              <th className="p-3">Email</th>
-              <th className="p-3">Phone</th>
-              <th className="p-3">Channel</th>
-              <th className="p-3">Period</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.length === 0 && (
-              <tr><td colSpan={6} className="p-6 text-center text-gray-500">No clients yet. Add one or import a CSV.</td></tr>
-            )}
-            {visible.map((c) => (
-              <tr key={c.id} className={'border-b last:border-0 ' + (c.active ? '' : 'opacity-50')}>
-                <td className="p-3 font-medium">
-                  <Link href={`/clients/${c.id}`} className="text-blue-600 hover:underline">{c.name}</Link>
-                  {c.chasing_paused && <span className="ml-2 text-xs text-amber-700">paused</span>}
-                </td>
-                <td className="p-3">{c.contact_name}</td>
-                <td className="p-3">{c.email}</td>
-                <td className="p-3">{c.phone}</td>
-                <td className="p-3 capitalize">{c.preferred_channel}</td>
-                <td className="p-3 capitalize">{c.period_type}</td>
+      <section className="clients-table-panel">
+        <div className="table-wrap clients-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Client</th>
+                <th>Contact</th>
+                <th>Email</th>
+                <th>Phone</th>
+                <th>Channel</th>
+                <th>Period</th>
+                <th><span className="sr-only">Actions</span></th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan={7} className="client-table-state"><span className="loading-dot" />Loading clients...</td></tr>
+              ) : visible.length === 0 ? (
+                <tr>
+                  <td colSpan={7}>
+                    <div className="client-empty-state">
+                      <span className="empty-icon"><Users size={20} /></span>
+                      <strong>{clients.length === 0 ? 'No clients yet' : 'No matching clients'}</strong>
+                      <p>{clients.length === 0 ? 'Add your first client or import a CSV file.' : 'Try changing your search or inactive filter.'}</p>
+                      {clients.length === 0 && canManage(practice.role) && (
+                        <Link href="/clients/new" className="primary-button"><UserPlus size={16} />Add client</Link>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ) : visible.map((client) => (
+                <tr key={client.id} className={!client.active ? 'inactive-row' : undefined}>
+                  <td>
+                    <div className="client-name-cell">
+                      <span className="client-avatar">{client.name.slice(0, 1).toUpperCase()}</span>
+                      <div>
+                        <Link href={`/clients/${client.id}`}>{client.name}</Link>
+                        <div className="client-badges">
+                          {!client.active && <span className="status-chip inactive">Inactive</span>}
+                          {client.chasing_paused && <span className="status-chip warning">Paused</span>}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>{client.contact_name || <span className="muted-value">—</span>}</td>
+                  <td>
+                    {client.email ? (
+                      <a className="table-contact" href={`mailto:${client.email}`}><Mail size={14} />{client.email}</a>
+                    ) : <span className="muted-value">—</span>}
+                  </td>
+                  <td>
+                    {client.phone ? (
+                      <a className="table-contact" href={`tel:${client.phone}`}><Phone size={14} />{client.phone}</a>
+                    ) : <span className="muted-value">—</span>}
+                  </td>
+                  <td><span className="channel-value">{client.preferred_channel}</span></td>
+                  <td><span className="period-value">{client.period_type}</span></td>
+                  <td className="client-actions-cell">
+                    <button type="button" className="row-menu-button" onClick={() => setOpenActions(openActions === client.id ? null : client.id)} aria-label={`Actions for ${client.name}`}>
+                      <MoreHorizontal size={17} />
+                    </button>
+                    {openActions === client.id && (
+                      <div className="row-menu">
+                        <Link href={`/clients/${client.id}`}>Open profile</Link>
+                        {canManage(practice.role) && (
+                          <button type="button" onClick={() => togglePaused(client)}>
+                            {client.chasing_paused ? 'Resume reminders' : 'Pause reminders'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </main>
   )
 }

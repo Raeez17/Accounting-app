@@ -1,9 +1,23 @@
 'use client'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
+import {
+  ArrowDownLeft,
+  ChevronRight,
+  CircleAlert,
+  FileSpreadsheet,
+  Landmark,
+  Plus,
+  Search,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { usePractice } from '@/lib/usePractice'
 import CsvImport from '@/components/CsvImport'
+import BankAIImport from '@/components/BankAIImport'
+import FilterMenu from '@/components/FilterMenu'
 
 type ClientRow = { id: string; name: string }
 type ImportRow = {
@@ -11,6 +25,7 @@ type ImportRow = {
   source: string
   file_name: string | null
   bank_name: string | null
+  account_label: string | null
   statement_start: string | null
   statement_end: string | null
   opening_balance: number | null
@@ -19,214 +34,461 @@ type ImportRow = {
   reconciles: boolean | null
   created_at: string
 }
-type DocRow = {
-  id: string
-  original_name: string
-  mime_type: string | null
-  uploaded_at: string
-  checklist_items: { doc_type: string } | null
-  bank_imports: { id: string }[]
+type AccountGroup = {
+  key: string
+  bankName: string | null
+  label: string | null
+  imports: ImportRow[]
 }
+type RecordFilter = 'all' | 'recent' | 'discrepancy' | 'unverified'
 
-const READABLE = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp']
-const one = (v: any) => (Array.isArray(v) ? v[0] ?? null : v ?? null)
-const money = (n: number | null) => (n === null || n === undefined ? '' : Number(n).toFixed(2))
+const money = (value: number | null | undefined) =>
+  value === null || value === undefined
+    ? '—'
+    : new Intl.NumberFormat('en-ZA', { style: 'currency', currency: 'ZAR' }).format(Number(value))
+
+const dateLabel = (value: string | null) =>
+  value
+    ? new Date(`${value.slice(0, 10)}T00:00:00`).toLocaleDateString('en-ZA', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      })
+    : '—'
+
+const accountKey = (row: ImportRow) =>
+  `${(row.bank_name ?? '').trim().toLowerCase()}|${(row.account_label ?? '').trim().toLowerCase()}`
+
+const statusLabel = (reconciles: boolean | null) =>
+  reconciles === true ? 'Balanced' : reconciles === false ? 'Discrepancy' : 'Unable to verify'
 
 export default function BankPage() {
   const practice = usePractice()
   const [clients, setClients] = useState<ClientRow[]>([])
   const [clientId, setClientId] = useState('')
   const [imports, setImports] = useState<ImportRow[]>([])
-  const [docs, setDocs] = useState<DocRow[]>([])
-  const [showAll, setShowAll] = useState(false)
-  const [busy, setBusy] = useState<string | null>(null)
+  const [transactionCount, setTransactionCount] = useState(0)
+  const [referenceTime, setReferenceTime] = useState(0)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [search, setSearch] = useState('')
+  const [recordFilter, setRecordFilter] = useState<RecordFilter>('all')
+  const [accountFilter, setAccountFilter] = useState('')
+  const [showImport, setShowImport] = useState(false)
+  const [importMethod, setImportMethod] = useState<'csv' | 'ai' | null>(null)
 
   useEffect(() => {
     if (!practice) return
+    let active = true
     supabase
       .from('clients')
       .select('id, name')
       .eq('active', true)
       .order('name')
-      .then(({ data }) => setClients((data as ClientRow[]) ?? []))
+      .then(({ data, error: clientsError }) => {
+        if (!active) return
+        if (clientsError) setError(clientsError.message)
+        else setClients((data as ClientRow[]) ?? [])
+      })
+    return () => {
+      active = false
+    }
   }, [practice])
 
-  const load = useCallback(async () => {
-    if (!clientId) {
+  const load = useCallback(async (selectedClientId: string) => {
+    if (!selectedClientId) {
       setImports([])
-      setDocs([])
+      setTransactionCount(0)
+      setReferenceTime(0)
+      setLoading(false)
       return
     }
-    const i = await supabase
-      .from('bank_imports')
-      .select('id, source, file_name, bank_name, statement_start, statement_end, opening_balance, closing_balance, row_count, reconciles, created_at')
-      .eq('client_id', clientId)
-      .order('created_at', { ascending: false })
-    if (i.error) setError(i.error.message)
-    else setImports((i.data as ImportRow[]) ?? [])
-
-    const d = await supabase
-      .from('documents')
-      .select('id, original_name, mime_type, uploaded_at, checklist_items(doc_type), bank_imports(id)')
-      .eq('client_id', clientId)
-      .order('uploaded_at', { ascending: false })
-      .limit(100)
-    setDocs(
-      ((d.data as any[]) ?? []).map((x) => ({
-        ...x,
-        checklist_items: one(x.checklist_items),
-        bank_imports: Array.isArray(x.bank_imports) ? x.bank_imports : [],
-      }))
-    )
-  }, [clientId])
-
-  useEffect(() => {
-    load()
-  }, [load])
-
-  async function readStatement(d: DocRow) {
+    setLoading(true)
     setError('')
-    setMessage('')
-    setBusy(d.id)
-    const { data: s } = await supabase.auth.getSession()
-    const res = await fetch('/api/bank/read', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.session?.access_token ?? ''}` },
-      body: JSON.stringify({ documentId: d.id }),
-    })
-    const j = await res.json().catch(() => ({ ok: false, error: 'Unexpected response.' }))
-    setBusy(null)
-    if (!j.ok) {
-      setError(`${d.original_name}: ${j.error}`)
-      return
+    setImports([])
+    setTransactionCount(0)
+    setReferenceTime(0)
+    try {
+      const allImports: ImportRow[] = []
+      for (let from = 0; ; from += 1000) {
+        const result = await supabase
+          .from('bank_imports')
+          .select('id, source, file_name, bank_name, account_label, statement_start, statement_end, opening_balance, closing_balance, row_count, reconciles, created_at')
+          .eq('client_id', selectedClientId)
+          .order('created_at', { ascending: false })
+          .range(from, from + 999)
+        if (result.error) throw new Error(result.error.message)
+        const page = (result.data as ImportRow[]) ?? []
+        allImports.push(...page)
+        if (page.length < 1000) break
+      }
+
+      const countResult = await supabase
+        .from('bank_transactions')
+        .select('id', { count: 'exact', head: true })
+        .eq('client_id', selectedClientId)
+      if (countResult.error) throw new Error(countResult.error.message)
+
+      setImports(allImports)
+      setTransactionCount(countResult.count ?? 0)
+      setReferenceTime(Date.now())
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'Could not load bank imports.')
+    } finally {
+      setLoading(false)
     }
-    setMessage(`Read ${j.rows} transactions.` + (j.note ? ' ' + j.note : ' The statement adds up.'))
-    load()
+  }, [])
+
+  const accounts = useMemo(() => {
+    const groups = new Map<string, AccountGroup>()
+    for (const row of imports) {
+      const key = accountKey(row)
+      const group = groups.get(key) ?? {
+        key,
+        bankName: row.bank_name,
+        label: row.account_label,
+        imports: [],
+      }
+      group.imports.push(row)
+      groups.set(key, group)
+    }
+    return [...groups.values()].sort((a, b) =>
+      `${a.label ?? ''}${a.bankName ?? ''}`.localeCompare(`${b.label ?? ''}${b.bankName ?? ''}`)
+    )
+  }, [imports])
+
+  const recentCount = useMemo(() => {
+    const cutoff = referenceTime - 30 * 24 * 60 * 60 * 1000
+    return imports.filter((row) => {
+      const importedAt = new Date(row.created_at).getTime()
+      return importedAt >= cutoff && importedAt <= referenceTime
+    }).length
+  }, [imports, referenceTime])
+
+  const filteredImports = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    return imports.filter((row) => {
+      const matchesAccount = !accountFilter || accountKey(row) === accountFilter
+      const matchesQuery =
+        !query ||
+        [row.file_name, row.bank_name, row.account_label, row.source]
+          .some((value) => value?.toLowerCase().includes(query))
+      const age = referenceTime - new Date(row.created_at).getTime()
+      const matchesStatus =
+        recordFilter === 'all' ||
+        (recordFilter === 'recent' && age >= 0 && age <= 30 * 24 * 60 * 60 * 1000) ||
+        (recordFilter === 'discrepancy' && row.reconciles === false) ||
+        (recordFilter === 'unverified' && row.reconciles === null)
+      return matchesAccount && matchesQuery && matchesStatus
+    })
+  }, [accountFilter, imports, recordFilter, referenceTime, search])
+
+  const selectedClient = clients.find((client) => client.id === clientId)
+
+  function closeImport() {
+    setShowImport(false)
+    setImportMethod(null)
   }
 
-  if (!practice) return <p className="p-10">Loading...</p>
+  function onImportDone(text: string) {
+    setMessage(text)
+    closeImport()
+    void load(clientId)
+  }
 
-  const readable = docs.filter(
-    (d) =>
-      READABLE.includes(d.mime_type ?? '') &&
-      d.bank_imports.length === 0 &&
-      (showAll || d.checklist_items?.doc_type === 'bank_statement')
-  )
+  if (!practice) return <p className="p-10">Loading workspace…</p>
 
   return (
-    <main className="max-w-5xl mx-auto p-8 space-y-6">
-      <h1 className="text-xl font-semibold">Bank statements</h1>
-      {message && <p className="text-green-700 text-sm">{message}</p>}
-      {error && <p className="text-red-600 text-sm">{error}</p>}
+    <main className="bank-page">
+      <header className="bank-page-header">
+        <div>
+          <p className="bank-eyebrow">TRANSACTION WORKSPACE</p>
+          <h1>Bank</h1>
+          <p>Import, extract and manage client bank transactions in one place.</p>
+        </div>
+        <button className="bank-primary-button" onClick={() => setShowImport(true)}>
+          <Plus size={17} />
+          Import statement
+        </button>
+      </header>
 
-      <div className="bg-white rounded-xl shadow p-6">
-        <label className="text-xs text-gray-500 block mb-1">Client</label>
-        <select
-          className="border rounded-lg p-2 bg-white w-full max-w-sm"
+      <section className="bank-client-bar">
+        <div className="bank-client-copy">
+          <span className="bank-client-icon"><Landmark size={17} /></span>
+          <div>
+            <label htmlFor="bank-client">Client workspace</label>
+            <strong>{selectedClient?.name ?? 'Choose a client to view statements'}</strong>
+          </div>
+        </div>
+        <div className="bank-client-select-wrap">
+        <FilterMenu
+          id="bank-client"
+          label="Client"
+          variant="compact"
           value={clientId}
-          onChange={(e) => {
-            setClientId(e.target.value)
-            setMessage('')
-            setError('')
+          options={[
+            { value: '', label: 'Select client' },
+            ...clients.map((client) => ({ value: client.id, label: client.name })),
+          ]}
+          onChange={(nextClientId) => {
+              setClientId(nextClientId)
+              void load(nextClientId)
+              setError('')
+              setMessage('')
+              setAccountFilter('')
+              setRecordFilter('all')
+            }}
+        />
+        </div>
+      </section>
+
+      {message && (
+        <div className="bank-notice success" role="status">
+          <span>{message}</span>
+          <button onClick={() => setMessage('')} aria-label="Dismiss import message"><X size={15} /></button>
+        </div>
+      )}
+      {error && (
+        <div className="bank-notice error" role="alert">
+          <CircleAlert size={16} />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {!clientId ? (
+        <section className="bank-empty-state">
+          <span><Landmark size={22} /></span>
+          <h2>Select a client</h2>
+          <p>Choose a client above to see their bank accounts, statement imports and transaction totals.</p>
+        </section>
+      ) : (
+        <>
+          <section className="bank-overview-grid" aria-label="Bank import overview">
+            <button className="bank-stat-card" onClick={() => { setAccountFilter(''); setRecordFilter('all') }}>
+              <span className="bank-stat-icon purple"><Landmark size={18} /></span>
+              <span className="bank-stat-label">Account groups</span>
+              <strong>{loading ? '—' : accounts.length}</strong>
+              <small>Based on imported bank and account labels</small>
+            </button>
+            <button className="bank-stat-card" onClick={() => { setAccountFilter(''); setRecordFilter('all') }}>
+              <span className="bank-stat-icon lavender"><ArrowDownLeft size={18} /></span>
+              <span className="bank-stat-label">Transactions</span>
+              <strong>{loading ? '—' : transactionCount.toLocaleString()}</strong>
+              <small>Imported for {selectedClient?.name ?? 'this client'}</small>
+            </button>
+            <button className="bank-stat-card" onClick={() => { setAccountFilter(''); setRecordFilter('recent') }}>
+              <span className="bank-stat-icon green"><Upload size={17} /></span>
+              <span className="bank-stat-label">Latest imports</span>
+              <strong>{loading ? '—' : recentCount}</strong>
+              <small>Statements imported in the last 30 days</small>
+            </button>
+            <button className="bank-stat-card" onClick={() => { setAccountFilter(''); setRecordFilter('discrepancy') }}>
+              <span className="bank-stat-icon amber"><CircleAlert size={17} /></span>
+              <span className="bank-stat-label">Discrepancies</span>
+              <strong>{loading ? '—' : imports.filter((row) => row.reconciles === false).length}</strong>
+              <small>Imports where balances do not reconcile</small>
+            </button>
+          </section>
+
+          <section className="bank-section">
+            <div className="bank-section-heading">
+              <div>
+                <h2>Bank accounts</h2>
+                <p>Accounts are grouped using the bank and account labels available on imports.</p>
+              </div>
+            </div>
+            {accounts.length === 0 ? (
+              <div className="bank-inline-empty">
+                <span><Landmark size={18} /></span>
+                <div><strong>No bank accounts yet</strong><p>Import a statement to create the first account group.</p></div>
+              </div>
+            ) : (
+              <div className="bank-account-grid">
+                {accounts.map((account) => {
+                  const latest = [...account.imports].sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
+                  return (
+                    <button
+                      key={account.key}
+                      className={'bank-account-card' + (accountFilter === account.key ? ' selected' : '')}
+                      onClick={() => { setAccountFilter(accountFilter === account.key ? '' : account.key); setRecordFilter('all') }}
+                    >
+                      <span className="bank-account-icon"><Landmark size={17} /></span>
+                      <span className="bank-account-content">
+                        <strong>{account.label || account.bankName || 'Unlabelled account'}</strong>
+                        <small>{account.bankName && account.label ? account.bankName : account.imports.length === 1 ? 'Bank account' : 'Statement group'}</small>
+                        <span>{account.imports.length} {account.imports.length === 1 ? 'import' : 'imports'} · latest close {money(latest?.closing_balance)}</span>
+                      </span>
+                      <ChevronRight size={16} />
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="bank-section bank-history">
+            <div className="bank-section-heading bank-history-heading">
+              <div>
+                <h2>Statement imports</h2>
+                <p>Review imported statements and their balance-check status.</p>
+              </div>
+              <span className="bank-record-count">{filteredImports.length} {filteredImports.length === 1 ? 'statement' : 'statements'}</span>
+            </div>
+            <div className="bank-toolbar">
+              <label className="bank-search">
+                <Search size={16} />
+                <input
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Search statements or accounts"
+                  aria-label="Search statements or accounts"
+                />
+              </label>
+              <FilterMenu
+                id="bank-import-filter"
+                label="Statement filter"
+                value={recordFilter}
+                options={[
+                  { value: 'all', label: 'All statements' },
+                  { value: 'recent', label: 'Last 30 days' },
+                  { value: 'discrepancy', label: 'Discrepancies' },
+                  { value: 'unverified', label: 'Unable to verify' },
+                ]}
+                onChange={(value) => setRecordFilter(value as RecordFilter)}
+              />
+              {(accountFilter || recordFilter !== 'all' || search) && (
+                <button className="bank-clear-filter" onClick={() => { setAccountFilter(''); setRecordFilter('all'); setSearch('') }}>
+                  Clear filters
+                </button>
+              )}
+            </div>
+
+            <div className="bank-table-wrap">
+              <table className="bank-table">
+                <thead>
+                  <tr>
+                    <th>Statement</th>
+                    <th>Account</th>
+                    <th>Statement period</th>
+                    <th>Imported</th>
+                    <th className="numeric">Transactions</th>
+                    <th className="numeric">Opening</th>
+                    <th className="numeric">Closing</th>
+                    <th>Status</th>
+                    <th><span className="sr-only">Open import</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading && (
+                    <tr><td className="bank-table-empty" colSpan={9}>Loading statement history…</td></tr>
+                  )}
+                  {!loading && filteredImports.length === 0 && (
+                    <tr>
+                      <td className="bank-table-empty" colSpan={9}>
+                        {imports.length === 0 ? (
+                          <span>No statement imports for this client yet. Choose “Import statement” to get started.</span>
+                        ) : (
+                          <span>No statements match these filters.</span>
+                        )}
+                      </td>
+                    </tr>
+                  )}
+                  {!loading && filteredImports.map((row) => (
+                    <tr key={row.id}>
+                      <td>
+                        <span className="bank-statement-name">
+                          <span className="bank-file-icon"><FileSpreadsheet size={16} /></span>
+                          <span><strong>{row.file_name || 'Bank statement'}</strong><small>{row.source === 'ai' ? 'AI extraction' : row.source.toUpperCase()}</small></span>
+                        </span>
+                      </td>
+                      <td>
+                        <strong className="bank-cell-primary">{row.account_label || row.bank_name || 'Unlabelled account'}</strong>
+                        {row.account_label && row.bank_name && <small className="bank-cell-secondary">{row.bank_name}</small>}
+                      </td>
+                      <td>{dateLabel(row.statement_start)} <span className="bank-period-separator">—</span> {dateLabel(row.statement_end)}</td>
+                      <td>{new Date(row.created_at).toLocaleDateString('en-ZA', { day: 'numeric', month: 'short', year: 'numeric' })}</td>
+                      <td className="numeric">{Number(row.row_count).toLocaleString()}</td>
+                      <td className="numeric">{money(row.opening_balance)}</td>
+                      <td className="numeric">{money(row.closing_balance)}</td>
+                      <td>
+                        <span className={'bank-status ' + (row.reconciles === true ? 'balanced' : row.reconciles === false ? 'discrepancy' : 'unverified')}>
+                          <span />
+                          {statusLabel(row.reconciles)}
+                        </span>
+                      </td>
+                      <td className="bank-row-link">
+                        <Link href={`/bank/${row.id}`} aria-label={`View ${row.file_name || 'bank statement'}`}>
+                          <ChevronRight size={17} />
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      )}
+
+      {showImport && (
+        <div
+          className="bank-modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeImport()
           }}
         >
-          <option value="">Choose a client...</option>
-          {clients.map((c) => (
-            <option key={c.id} value={c.id}>{c.name}</option>
-          ))}
-        </select>
-      </div>
+          <section className="bank-import-modal" role="dialog" aria-modal="true" aria-labelledby="bank-import-title">
+            <header className="bank-modal-header">
+              <div>
+                <span className="bank-modal-kicker">STATEMENT IMPORT</span>
+                <h2 id="bank-import-title">{importMethod ? 'Import a statement' : 'Choose an import method'}</h2>
+                <p>{selectedClient ? `Importing for ${selectedClient.name}` : 'Select a client before importing a statement.'}</p>
+              </div>
+              <button onClick={closeImport} className="bank-modal-close" aria-label="Close import dialog"><X size={19} /></button>
+            </header>
 
-      {clientId && (
-        <>
-          <div className="bg-white rounded-xl shadow p-6 space-y-3">
-            <h2 className="font-semibold">Import a CSV or Excel file</h2>
-            <p className="text-sm text-gray-500">
-              Export the statement from internet banking as CSV or Excel (.xlsx). Choose the sheet and columns, check the preview, and import.
-            </p>
-            <CsvImport
-              practiceId={practice.id}
-              clientId={clientId}
-              onDone={(m) => {
-                setMessage(m)
-                load()
-              }}
-            />
-          </div>
-
-          <div className="bg-white rounded-xl shadow p-6 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-semibold">Read an uploaded statement with AI</h2>
-              <label className="text-sm text-gray-600 flex items-center gap-2">
-                <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
-                Show all files
-              </label>
-            </div>
-            {readable.length === 0 && (
-              <p className="text-sm text-gray-500">
-                No unread statements. Statements the client uploads against a "Bank statement" checklist item appear here.
-              </p>
-            )}
-            {readable.map((d) => (
-              <div key={d.id} className="flex items-center justify-between border-b last:border-0 py-2 text-sm">
-                <div>
-                  <p className="font-medium">{d.original_name}</p>
-                  <p className="text-xs text-gray-400">Uploaded {d.uploaded_at.slice(0, 10)}</p>
-                </div>
-                <button
-                  onClick={() => readStatement(d)}
-                  disabled={busy !== null}
-                  className="bg-blue-600 text-white rounded-lg px-3 py-2 disabled:opacity-50"
-                >
-                  {busy === d.id ? 'Reading...' : 'Read with AI'}
+            {!clientId ? (
+              <div className="bank-modal-empty">Choose a client from the page before starting an import.</div>
+            ) : !importMethod ? (
+              <div className="bank-method-grid">
+                <button className="bank-method-card" onClick={() => setImportMethod('csv')}>
+                  <span className="bank-method-icon"><FileSpreadsheet size={20} /></span>
+                  <strong>CSV or Excel</strong>
+                  <small>Map columns, review transactions and check balances before importing.</small>
+                  <span className="bank-method-action">Choose file <ChevronRight size={15} /></span>
+                </button>
+                <button className="bank-method-card" onClick={() => setImportMethod('ai')}>
+                  <span className="bank-method-icon ai"><Sparkles size={20} /></span>
+                  <strong>AI statement extraction</strong>
+                  <small>Extract transactions from a PDF or image, then review and correct them.</small>
+                  <span className="bank-method-action">Upload statement <ChevronRight size={15} /></span>
                 </button>
               </div>
-            ))}
-          </div>
-
-          <div className="bg-white rounded-xl shadow overflow-x-auto">
-            <h2 className="font-semibold p-6 pb-2">Imports for this client</h2>
-            <table className="w-full text-sm">
-              <thead className="text-left text-gray-500 border-b">
-                <tr>
-                  <th className="p-3">Source</th>
-                  <th className="p-3">File</th>
-                  <th className="p-3">Period</th>
-                  <th className="p-3">Rows</th>
-                  <th className="p-3">Opening</th>
-                  <th className="p-3">Closing</th>
-                  <th className="p-3">Check</th>
-                  <th className="p-3"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {imports.length === 0 && (
-                  <tr><td colSpan={8} className="p-6 text-center text-gray-500">No imports yet.</td></tr>
+            ) : (
+              <div className="bank-import-flow">
+                <button className="bank-back-link" onClick={() => setImportMethod(null)}>← Choose another method</button>
+                {importMethod === 'csv' ? (
+                  <>
+                    <div className="bank-flow-intro">
+                      <span className="bank-method-icon"><FileSpreadsheet size={18} /></span>
+                      <div><strong>CSV / Excel import</strong><p>Supported formats: CSV and .xlsx · Excel files up to 5 MB</p></div>
+                    </div>
+                    <CsvImport practiceId={practice.id} clientId={clientId} onDone={onImportDone} />
+                  </>
+                ) : (
+                  <>
+                    <div className="bank-flow-intro">
+                      <span className="bank-method-icon ai"><Sparkles size={18} /></span>
+                      <div><strong>AI statement extraction</strong><p>PDF, JPG or PNG · Maximum 15 MB · Review before saving</p></div>
+                    </div>
+                    <BankAIImport clientId={clientId} onDone={onImportDone} />
+                  </>
                 )}
-                {imports.map((x) => (
-                  <tr key={x.id} className="border-b last:border-0">
-                    <td className="p-3 uppercase">{x.source}</td>
-                    <td className="p-3">{x.file_name}{x.bank_name ? ` (${x.bank_name})` : ''}</td>
-                    <td className="p-3">{x.statement_start} to {x.statement_end}</td>
-                    <td className="p-3">{x.row_count}</td>
-                    <td className="p-3">{money(x.opening_balance)}</td>
-                    <td className="p-3">{money(x.closing_balance)}</td>
-                    <td className="p-3">
-                      {x.reconciles === true && <span className="text-green-700">Adds up</span>}
-                      {x.reconciles === false && <span className="text-red-700">Does not add up</span>}
-                      {x.reconciles === null && <span className="text-gray-500">Not checked</span>}
-                    </td>
-                    <td className="p-3 text-right">
-                      <Link href={`/bank/${x.id}`} className="text-blue-600">View</Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
+              </div>
+            )}
+          </section>
+        </div>
       )}
     </main>
   )

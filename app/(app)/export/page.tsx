@@ -1,5 +1,23 @@
 'use client'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Banknote,
+  CalendarDays,
+  Check,
+  ChevronRight,
+  CircleAlert,
+  Download,
+  FileCheck2,
+  FileSpreadsheet,
+  FileText,
+  LayoutTemplate,
+  LoaderCircle,
+  ShieldCheck,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { usePractice } from '@/lib/usePractice'
 import {
@@ -13,6 +31,8 @@ import {
   buildTable,
   buildXlsx,
   download,
+  fmtDate,
+  formatNumber,
   toCsv,
 } from '@/lib/exportFormat'
 
@@ -23,6 +43,7 @@ type Saved = {
   columns: Col[]
   date_fmt: Opts['dateFmt']
   decimal_sep: Opts['decimal']
+  thousands_sep: Opts['thousands']
   delimiter: Opts['delimiter']
 }
 
@@ -33,12 +54,14 @@ const chunk = <T,>(a: T[], n: number) => {
   return out
 }
 
-async function fetchAll<R>(make: (from: number, to: number) => any): Promise<R[]> {
+type PageResult<R> = { data: R[] | null; error: { message: string } | null }
+
+async function fetchAll<R>(make: (from: number, to: number) => PromiseLike<PageResult<R>>): Promise<R[]> {
   const out: R[] = []
   for (let from = 0; ; from += 1000) {
     const { data, error } = await make(from, from + 999)
     if (error) throw new Error(error.message)
-    out.push(...((data as R[]) ?? []))
+    out.push(...(data ?? []))
     if (!data || data.length < 1000) break
   }
   return out
@@ -149,6 +172,7 @@ async function loadCash(cid: string, name: string, from: string, to: string, ski
       .range(f, t)
   )
   const run = await supabase.from('recon_runs').select('client_id').eq('client_id', cid).maybeSingle()
+  if (run.error) throw new Error(run.error.message)
 
   const by = new Map<string, any>(ms.map((m) => [m.transaction_id, m]))
   const cats = await fetchAll<any>((f, t) =>
@@ -235,6 +259,14 @@ export default function ExportPage() {
   const [skipBad, setSkipBad] = useState(true)
   const [raws, setRaws] = useState<Raw[]>([])
   const [warnings, setWarnings] = useState<string[]>([])
+  const [history, setHistory] = useState<ExportHistoryRow[]>([])
+  const [historyError, setHistoryError] = useState('')
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null)
+  const [clientsLoading, setClientsLoading] = useState(false)
+  const [clientsError, setClientsError] = useState('')
+  const [templatesError, setTemplatesError] = useState('')
+  const [previewSignature, setPreviewSignature] = useState('')
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
@@ -252,17 +284,39 @@ export default function ExportPage() {
 
   useEffect(() => {
     if (!practice) return
+    let active = true
+    setClientsLoading(true)
+    setClientsError('')
     supabase
       .from('clients')
       .select('id, name')
       .eq('active', true)
       .order('name')
-      .then(({ data }) => setClients(data ?? []))
+      .then(({ data, error: clientsLoadError }) => {
+        if (!active) return
+        if (clientsLoadError) setClientsError('Could not load clients. Please try again.')
+        else setClients(data ?? [])
+      })
+      .catch(() => {
+        if (active) setClientsError('Could not load clients. Please try again.')
+      })
+      .finally(() => {
+        if (active) setClientsLoading(false)
+      })
+    return () => {
+      active = false
+    }
   }, [practice])
 
   const loadTemplates = useCallback(async () => {
-    const { data } = await supabase.from('export_templates').select('*').order('name')
-    setTemplates((data as Saved[]) ?? [])
+    setTemplatesError('')
+    try {
+      const { data, error: templatesLoadError } = await supabase.from('export_templates').select('*').order('name')
+      if (templatesLoadError) throw new Error(templatesLoadError.message)
+      setTemplates((data as Saved[]) ?? [])
+    } catch {
+      setTemplatesError('Saved layouts could not be loaded.')
+    }
   }, [])
 
   useEffect(() => {
@@ -275,10 +329,15 @@ export default function ExportPage() {
     if (!practice || !clientId || !from || !to || from > to || !clientName) {
       setRaws([])
       setWarnings(from && to && from > to ? ['The start date is after the end date.'] : [])
+      setPreviewSignature('')
+      setLoading(false)
       return
     }
     let cancelled = false
     setLoading(true)
+    setRaws([])
+    setWarnings([])
+    setPreviewSignature('')
     setError('')
     const job = kind === 'documents' ? loadDocs(clientId, clientName, from, to, onlyNew) : loadCash(clientId, clientName, from, to, skipBad)
     job
@@ -290,13 +349,55 @@ export default function ExportPage() {
       })
       .catch((e) => {
         if (cancelled) return
-        setError(e.message)
+        setError(e instanceof Error ? e.message : 'Could not load records for this export.')
         setLoading(false)
       })
     return () => {
       cancelled = true
     }
   }, [practice, clientId, clientName, kind, from, to, onlyNew, skipBad, reload])
+
+  useEffect(() => {
+    if (!practice || !clientId) {
+      setHistory([])
+      setHistoryError('')
+      setHistoryLoading(false)
+      setCurrentUserId(null)
+      return
+    }
+    let active = true
+    setHistoryLoading(true)
+    setHistoryError('')
+    Promise.all([
+      supabase.auth.getUser(),
+      supabase
+        .from('audit_log')
+        .select('id, user_id, entity, created_at, details')
+        .eq('action', 'export')
+        .eq('entity_id', clientId)
+        .order('created_at', { ascending: false })
+        .limit(6),
+    ])
+      .then(([userResult, auditResult]) => {
+        if (!active) return
+        setCurrentUserId(userResult.data.user?.id ?? null)
+        if (auditResult.error) {
+          setHistoryError('Export history is currently unavailable.')
+          setHistory([])
+          return
+        }
+        setHistory((auditResult.data as ExportHistoryRow[]) ?? [])
+      })
+      .catch(() => {
+        if (active) setHistoryError('Export history is currently unavailable.')
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [practice, clientId, reload])
 
   const labelOf = (field: string) => FIELDS[kind].find((f) => f.key === field)?.label ?? field
   const valid = (c: Col[]) => c.filter((x) => FIELDS[kind].some((f) => f.key === x.field))
@@ -307,6 +408,7 @@ export default function ExportPage() {
     setOpts(DEFAULT_OPTS)
     setTmplSel('preset:0')
     setMessage('')
+    setPreviewSignature('')
   }
 
   function chooseTemplate(sel: string) {
@@ -320,8 +422,15 @@ export default function ExportPage() {
     } else {
       const t = templates.find((x) => x.id === sel.slice(6))
       if (t) {
+        const decimal = t.decimal_sep
+        const thousands = t.thousands_sep ?? DEFAULT_OPTS.thousands
         setCols(valid(t.columns).map((c) => ({ ...c })))
-        setOpts({ dateFmt: t.date_fmt, decimal: t.decimal_sep, delimiter: t.delimiter })
+        setOpts({
+          dateFmt: t.date_fmt,
+          decimal,
+          thousands: thousands === decimal ? (decimal === ',' ? '.' : ',') : thousands,
+          delimiter: t.delimiter,
+        })
       }
     }
   }
@@ -347,42 +456,45 @@ export default function ExportPage() {
       setError('Add at least one column first.')
       return
     }
-    const { data, error } = await supabase
-      .from('export_templates')
-      .upsert(
-        {
-          practice_id: practice.id,
-          name,
-          kind,
-          columns: cols.map((c) => ({ field: c.field, header: c.header.trim() || labelOf(c.field) })),
-          date_fmt: opts.dateFmt,
-          decimal_sep: opts.decimal,
-          delimiter: opts.delimiter,
-        },
-        { onConflict: 'practice_id,kind,name' }
-      )
-      .select('id')
-      .single()
-    if (error || !data) {
-      setError(error?.message ?? 'Could not save the template.')
-      return
+    try {
+      const { data, error } = await supabase
+        .from('export_templates')
+        .upsert(
+          {
+            practice_id: practice.id,
+            name,
+            kind,
+            columns: cols.map((c) => ({ field: c.field, header: c.header.trim() || labelOf(c.field) })),
+            date_fmt: opts.dateFmt,
+            decimal_sep: opts.decimal,
+            thousands_sep: opts.thousands,
+            delimiter: opts.delimiter,
+          },
+          { onConflict: 'practice_id,kind,name' }
+        )
+        .select('id')
+        .single()
+      if (error || !data) throw new Error(error?.message ?? 'Could not save the layout.')
+      setTmplName('')
+      setMessage(`Layout "${name}" saved.`)
+      await loadTemplates()
+      setTmplSel('saved:' + data.id)
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Could not save the layout.')
     }
-    setTmplName('')
-    setMessage(`Template "${name}" saved.`)
-    await loadTemplates()
-    setTmplSel('saved:' + data.id)
   }
 
   async function deleteTemplate() {
     if (!tmplSel.startsWith('saved:')) return
-    if (!confirm('Delete this template?')) return
-    const { error } = await supabase.from('export_templates').delete().eq('id', tmplSel.slice(6))
-    if (error) {
-      setError(error.message)
-      return
+    if (!confirm('Delete this saved layout?')) return
+    try {
+      const { error: deleteError } = await supabase.from('export_templates').delete().eq('id', tmplSel.slice(6))
+      if (deleteError) throw new Error(deleteError.message)
+      await loadTemplates()
+      chooseTemplate('preset:0')
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Could not delete the saved layout.')
     }
-    await loadTemplates()
-    chooseTemplate('preset:0')
   }
 
   const withHeaders = useMemo(
@@ -390,13 +502,60 @@ export default function ExportPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [cols, kind]
   )
+  const configSignature = useMemo(
+    () => JSON.stringify({ clientId, kind, from, to, format, cols, opts, onlyNew, markExported, skipBad, reload }),
+    [clientId, kind, from, to, format, cols, opts, onlyNew, markExported, skipBad, reload]
+  )
+  const previewReady = previewSignature === configSignature && !loading && !error
+  const canGeneratePreview = Boolean(practice && clientId && from && to && from <= to && cols.length > 0 && !loading)
   const preview = useMemo(
-    () => buildTable(kind, withHeaders, raws.slice(0, 8), opts, true),
-    [kind, withHeaders, raws, opts]
+    () => buildTable(kind, withHeaders, raws.slice(0, 8), opts, format === 'csv'),
+    [kind, withHeaders, raws, opts, format]
+  )
+  const missingFields = useMemo(
+    () =>
+      withHeaders
+        .map((column) => ({
+          field: column.field,
+          label: labelOf(column.field),
+          count: raws.filter((row) => row[column.field] === null || row[column.field] === undefined || row[column.field] === '').length,
+        }))
+        .filter((field) => field.count > 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [withHeaders, raws, kind]
   )
 
+  function displayCell(value: string | number | Date | null, type: string) {
+    if (value === null || value === '') return '—'
+    if (value instanceof Date) return fmtDate(value.toISOString().slice(0, 10), opts.dateFmt)
+    if (type === 'num' && typeof value === 'number') return formatNumber(value, opts)
+    return value
+  }
+
+  function generatePreview() {
+    setError('')
+    setMessage('')
+    if (!clientId) {
+      setError('Choose a client before generating a preview.')
+      return
+    }
+    if (!from || !to || from > to) {
+      setError('Choose a valid date range before generating a preview.')
+      return
+    }
+    if (cols.length === 0) {
+      setError('Select at least one column before generating a preview.')
+      return
+    }
+    if (loading) return
+    setPreviewSignature(configSignature)
+  }
+
   async function doDownload() {
-    if (!practice || cols.length === 0) return
+    if (!practice || !previewReady || cols.length === 0) {
+      setError('Generate a fresh preview before downloading.')
+      return
+    }
     if (raws.length === 0) {
       setError('There is nothing to export for these settings.')
       return
@@ -409,233 +568,419 @@ export default function ExportPage() {
       const t = buildTable(kind, withHeaders, raws, opts, csv)
       const blob = csv
         ? new Blob([toCsv(t.headers, t.rows, opts.delimiter)], { type: 'text/csv;charset=utf-8' })
-        : await buildXlsx(t.headers, t.rows, t.types, kind === 'documents' ? 'Documents' : 'Cash book')
+        : await buildXlsx(t.headers, t.rows, t.types, kind === 'documents' ? 'Documents' : 'Cash book', opts)
 
       const safeClient = (clientName || 'client').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '')
       download(blob, `${safeClient}-${kind === 'documents' ? 'documents' : 'cash-book'}-${from}-to-${to}.${format}`)
 
-      const { data: u } = await supabase.auth.getUser()
-      await supabase.from('audit_log').insert({
-        practice_id: practice.id,
-        user_id: u.user?.id ?? null,
-        action: 'export',
-        entity: kind,
-        entity_id: clientId,
-        details: { rows: raws.length, from, to, format },
-      })
-
+      let trackingFailed = false
       if (kind === 'documents' && markExported) {
-        const ids = raws.map((r) => r._id as string).filter(Boolean)
-        for (const part of chunk(ids, 100)) {
-          const r = await supabase
-            .from('extracted_items')
-            .update({ exported_at: new Date().toISOString() })
-            .in('id', part)
-          if (r.error) throw new Error('Downloaded, but could not mark as exported: ' + r.error.message)
+        const ids = raws.map((row) => (typeof row._id === 'string' ? row._id : '')).filter(Boolean)
+        try {
+          if (ids.length !== raws.length) throw new Error('Some exported records could not be identified.')
+          const exportedAt = new Date().toISOString()
+          for (const part of chunk(ids, 100)) {
+            const result = await supabase
+              .from('extracted_items')
+              .update({ exported_at: exportedAt })
+              .eq('client_id', clientId)
+              .eq('status', 'approved')
+              .is('exported_at', null)
+              .in('id', part)
+            if (result.error) throw new Error(result.error.message)
+          }
+        } catch {
+          trackingFailed = true
         }
       }
-      setMessage(`Downloaded ${raws.length} row${raws.length === 1 ? '' : 's'}.` + (kind === 'documents' && markExported ? ' They are now marked as exported.' : ''))
+
+      let auditFailed = false
+      try {
+        const { data: userResult } = await supabase.auth.getUser()
+        const { error: auditError } = await supabase.from('audit_log').insert({
+          practice_id: practice.id,
+          user_id: userResult.user?.id ?? null,
+          action: 'export',
+          entity: kind,
+          entity_id: clientId,
+          details: {
+            rows: raws.length,
+            from,
+            to,
+            format,
+            marked_exported: kind === 'documents' && markExported && !trackingFailed,
+            tracking_status:
+              kind !== 'documents' || !markExported ? 'not_requested' : trackingFailed ? 'failed' : 'marked',
+          },
+        })
+        auditFailed = Boolean(auditError)
+      } catch {
+        auditFailed = true
+      }
+
+      const fileType = format === 'csv' ? 'CSV' : 'Excel'
+      setMessage(
+        `${fileType} generated for ${raws.length} record${raws.length === 1 ? '' : 's'}.` +
+          (kind === 'documents' && markExported && !trackingFailed ? ' Marked as exported.' : '')
+      )
+      if (trackingFailed) setError('The file was downloaded, but export tracking could not be updated.')
+      else if (auditFailed) setError('The file was downloaded, but its export history entry could not be saved.')
       setReload((n) => n + 1)
-    } catch (e: any) {
-      setError(e.message ?? 'The export failed.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'The export could not be generated.')
+    } finally {
+      setBusy(false)
     }
-    setBusy(false)
   }
 
-  if (!practice) return <p className="p-10">Loading...</p>
+  if (!practice) return <main className="export-loading"><LoaderCircle size={18} />Loading your workspace…</main>
 
-  const input = 'border rounded-lg p-2 bg-white text-sm'
-  const label = 'text-xs text-gray-500 block mb-1'
-  const unused = FIELDS[kind].filter((f) => !cols.some((c) => c.field === f.key))
   const savedForKind = templates.filter((t) => t.kind === kind)
+  const dateLabel = (value: string) =>
+    new Date(`${value.slice(0, 10)}T00:00:00`).toLocaleDateString('en-ZA', { day: 'numeric', month: 'short', year: 'numeric' })
+  const formatLabel = format === 'csv' ? 'CSV' : 'Excel (.xlsx)'
 
   return (
-    <main className="max-w-6xl mx-auto p-8 space-y-6">
-      <h1 className="text-xl font-semibold">Export</h1>
-      {message && <p className="text-green-700 text-sm">{message}</p>}
-      {error && <p className="text-red-600 text-sm">{error}</p>}
-
-      <div className="bg-white rounded-xl shadow p-6 grid sm:grid-cols-5 gap-4">
-        <div className="sm:col-span-2">
-          <label className={label}>Client</label>
-          <select className={input + ' w-full'} value={clientId} onChange={(e) => { setClientId(e.target.value); setMessage('') }}>
-            <option value="">Choose a client...</option>
-            {clients.map((c) => (
-              <option key={c.id} value={c.id}>{c.name}</option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className={label}>What to export</label>
-          <select className={input + ' w-full'} value={kind} onChange={(e) => changeKind(e.target.value as Kind)}>
-            <option value="documents">Approved documents</option>
-            <option value="cashbook">Cash book (bank lines)</option>
-          </select>
-        </div>
-        <div>
-          <label className={label}>From</label>
-          <input type="date" className={input + ' w-full'} value={from} onChange={(e) => setFrom(e.target.value)} />
-        </div>
-        <div>
-          <label className={label}>To</label>
-          <input type="date" className={input + ' w-full'} value={to} onChange={(e) => setTo(e.target.value)} />
-        </div>
-      </div>
-
-      {clientId && (
-        <>
-          <div className="bg-white rounded-xl shadow p-6 space-y-4">
-            <div className="flex flex-wrap items-end gap-4">
-              <div>
-                <label className={label}>Layout</label>
-                <select className={input + ' w-80'} value={tmplSel} onChange={(e) => chooseTemplate(e.target.value)}>
-                  {PRESETS[kind].map((p, i) => (
-                    <option key={i} value={'preset:' + i}>{p.name}</option>
-                  ))}
-                  {savedForKind.map((t) => (
-                    <option key={t.id} value={'saved:' + t.id}>Saved: {t.name}</option>
-                  ))}
-                </select>
-              </div>
-              {tmplSel.startsWith('saved:') && (
-                <button onClick={deleteTemplate} className="text-sm text-red-600 pb-2">Delete this template</button>
-              )}
-            </div>
-
-            <div className="grid sm:grid-cols-4 gap-4">
-              <div>
-                <label className={label}>File type</label>
-                <select className={input + ' w-full'} value={format} onChange={(e) => setFormat(e.target.value as 'csv' | 'xlsx')}>
-                  <option value="csv">CSV</option>
-                  <option value="xlsx">Excel (.xlsx)</option>
-                </select>
-              </div>
-              <div>
-                <label className={label}>Dates written as</label>
-                <select className={input + ' w-full'} value={opts.dateFmt} onChange={(e) => setOpts({ ...opts, dateFmt: e.target.value as Opts['dateFmt'] })}>
-                  <option value="iso">2026-03-31</option>
-                  <option value="dmy">31/03/2026</option>
-                  <option value="mdy">03/31/2026</option>
-                </select>
-              </div>
-              <div>
-                <label className={label}>Decimal mark (CSV)</label>
-                <select className={input + ' w-full'} value={opts.decimal} onChange={(e) => setOpts({ ...opts, decimal: e.target.value as Opts['decimal'] })}>
-                  <option value=".">1234.50</option>
-                  <option value=",">1234,50</option>
-                </select>
-              </div>
-              <div>
-                <label className={label}>Separator (CSV)</label>
-                <select className={input + ' w-full'} value={opts.delimiter} onChange={(e) => setOpts({ ...opts, delimiter: e.target.value as Opts['delimiter'] })}>
-                  <option value=",">Comma ( , )</option>
-                  <option value=";">Semicolon ( ; )</option>
-                </select>
-              </div>
-            </div>
-            {format === 'csv' && opts.decimal === ',' && opts.delimiter === ',' && (
-              <p className="text-sm text-amber-700">
-                Amounts use commas and so does the separator. Fields are quoted so it still works, but many programs expect a semicolon here.
-              </p>
-            )}
-            {format === 'xlsx' && (
-              <p className="text-xs text-gray-500">In Excel files, amounts are real numbers and dates are written as text in the format above.</p>
-            )}
-
-            <div className="space-y-2">
-              <p className="text-sm font-medium">Columns, in order</p>
-              {cols.length === 0 && <p className="text-sm text-gray-500">No columns yet. Add one below.</p>}
-              {cols.map((c, i) => (
-                <div key={c.field} className="flex items-center gap-3 text-sm">
-                  <span className="w-60 text-gray-600 truncate">{labelOf(c.field)}</span>
-                  <input
-                    className={input + ' w-56'}
-                    value={c.header}
-                    placeholder={labelOf(c.field)}
-                    onChange={(e) => setCols(cols.map((x, k) => (k === i ? { ...x, header: e.target.value } : x)))}
-                  />
-                  <button onClick={() => move(i, -1)} disabled={i === 0} className="text-gray-600 disabled:text-gray-300">Up</button>
-                  <button onClick={() => move(i, 1)} disabled={i === cols.length - 1} className="text-gray-600 disabled:text-gray-300">Down</button>
-                  <button onClick={() => setCols(cols.filter((_, k) => k !== i))} className="text-red-600">Remove</button>
-                </div>
-              ))}
-              {unused.length > 0 && (
-                <select
-                  className={input}
-                  value=""
-                  onChange={(e) => e.target.value && setCols([...cols, { field: e.target.value, header: labelOf(e.target.value) }])}
-                >
-                  <option value="">+ Add a column...</option>
-                  {unused.map((f) => (
-                    <option key={f.key} value={f.key}>{f.label}</option>
-                  ))}
-                </select>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 border-t pt-4">
-              <input className={input + ' w-64'} placeholder="Name this layout to save it" value={tmplName} onChange={(e) => setTmplName(e.target.value)} />
-              <button onClick={saveTemplate} className="border rounded-lg px-4 py-2 text-sm bg-white">Save layout</button>
-            </div>
+    <main className="export-page">
+      <header className="export-header">
+        <div className="export-title">
+          <span className="export-header-icon"><Download size={21} /></span>
+          <div>
+            <p className="export-eyebrow">DATA PREPARATION</p>
+            <h1>Export</h1>
+            <p>Prepare bookkeeping records for export into your accounting software.</p>
           </div>
+        </div>
+        <div className="export-practice-badge"><ShieldCheck size={15} />{practice.name}</div>
+      </header>
 
-          <div className="bg-white rounded-xl shadow p-6 space-y-3">
-            <div className="flex flex-wrap items-center gap-6 text-sm">
+      {message && <div className="export-alert success" role="status"><Check size={16} /><span>{message}</span></div>}
+      {error && <div className="export-alert error" role="alert"><CircleAlert size={16} /><span>{error}</span></div>}
+      {clientsError && <div className="export-alert error" role="alert"><CircleAlert size={16} /><span>{clientsError}</span></div>}
+
+      <section className="export-client-panel">
+        <div className="export-client-heading">
+          <span className="export-step-number">01</span>
+          <div><h2>Choose a client</h2><p>Exports only include records available to your practice.</p></div>
+        </div>
+        <label className="export-field export-client-field">
+          <span>Client</span>
+          <select value={clientId} onChange={(event) => {
+            setClientId(event.target.value)
+            setMessage('')
+            setError('')
+            setPreviewSignature('')
+          }} disabled={clientsLoading}>
+            <option value="">{clientsLoading ? 'Loading clients…' : 'Choose a client'}</option>
+            {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+          </select>
+        </label>
+      </section>
+
+      <section className="export-type-section">
+        <div className="export-section-heading">
+          <div><p className="export-eyebrow">EXPORT TYPE</p><h2>What would you like to prepare?</h2></div>
+          <span className="export-step-chip"><SlidersHorizontal size={13} />Step 1 of 2</span>
+        </div>
+        <div className="export-type-grid">
+          <button type="button" className={`export-type-card ${kind === 'documents' ? 'selected' : ''}`} aria-pressed={kind === 'documents'} onClick={() => changeKind('documents')}>
+            <span className="export-type-icon documents"><FileCheck2 size={20} /></span>
+            <span className="export-type-copy"><strong>Approved documents</strong><small>Invoices, receipts and other records that passed review.</small></span>
+            <span className="export-type-check">{kind === 'documents' && <Check size={14} />}</span>
+          </button>
+          <button type="button" className={`export-type-card ${kind === 'cashbook' ? 'selected' : ''}`} aria-pressed={kind === 'cashbook'} onClick={() => changeKind('cashbook')}>
+            <span className="export-type-icon cashbook"><Banknote size={20} /></span>
+            <span className="export-type-copy"><strong>Cash book</strong><small>Imported bank transactions and their available bookkeeping details.</small></span>
+            <span className="export-type-check">{kind === 'cashbook' && <Check size={14} />}</span>
+          </button>
+        </div>
+      </section>
+
+      {!clientId ? (
+        <section className="export-empty-state">
+          <span><FileSpreadsheet size={22} /></span>
+          <h2>Select a client to begin</h2>
+          <p>Choose an active client to load approved documents or bank transactions for export.</p>
+          {!clientsLoading && !clientsError && clients.length === 0 && <small>No active clients are available in this practice.</small>}
+        </section>
+      ) : (
+        <>
+          <section className="export-config-panel">
+            <header className="export-panel-heading">
+              <div><p className="export-eyebrow">CONFIGURATION</p><h2>Prepare {kind === 'documents' ? 'approved documents' : 'cash book'}</h2><p>Choose the period, columns and file format for {clientName}.</p></div>
+              <span className="export-step-chip"><CalendarDays size={13} />Step 1 · Configure</span>
+            </header>
+
+            <div className="export-config-grid">
+              <label className="export-field">
+                <span>From</span>
+                <input type="date" value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)} />
+              </label>
+              <label className="export-field">
+                <span>To</span>
+                <input type="date" value={to} min={from || undefined} onChange={(event) => setTo(event.target.value)} />
+              </label>
+              <div className="export-field export-file-format">
+                <span>File format</span>
+                <div className="export-format-options" role="group" aria-label="File format">
+                  <button type="button" className={format === 'csv' ? 'selected' : ''} aria-pressed={format === 'csv'} onClick={() => setFormat('csv')}>
+                    <FileText size={16} /><span>CSV</span><small>Flexible text file</small>
+                  </button>
+                  <button type="button" className={format === 'xlsx' ? 'selected' : ''} aria-pressed={format === 'xlsx'} onClick={() => setFormat('xlsx')}>
+                    <FileSpreadsheet size={16} /><span>Excel</span><small>Formatted workbook</small>
+                  </button>
+                </div>
+              </div>
+              <div className="export-field">
+                <span>Saved layout</span>
+                <div className="export-template-control">
+                  <select value={tmplSel} onChange={(event) => chooseTemplate(event.target.value)}>
+                    {PRESETS[kind].map((preset, index) => <option key={preset.name} value={`preset:${index}`}>{preset.name}</option>)}
+                    {savedForKind.map((template) => <option key={template.id} value={`saved:${template.id}`}>Saved: {template.name}</option>)}
+                  </select>
+                  {tmplSel.startsWith('saved:') && <button type="button" className="export-text-danger" onClick={deleteTemplate}>Delete</button>}
+                </div>
+                {templatesError && <small className="export-field-note error">{templatesError}</small>}
+              </div>
+            </div>
+
+            {from && to && from > to && <div className="export-inline-warning"><CircleAlert size={15} />The start date must be on or before the end date.</div>}
+
+            <div className="export-formatting">
+              <div className="export-subsection-heading"><div><h3>Formatting</h3><p>Match the date and number conventions expected by your accounting software.</p></div></div>
+              <div className="export-formatting-grid">
+                <label className="export-field">
+                  <span>Date format</span>
+                  <select value={opts.dateFmt} onChange={(event) => setOpts({ ...opts, dateFmt: event.target.value as Opts['dateFmt'] })}>
+                    <option value="iso">YYYY-MM-DD</option>
+                    <option value="dmy">DD/MM/YYYY</option>
+                    <option value="mdy">MM/DD/YYYY</option>
+                  </select>
+                </label>
+                <label className="export-field">
+                  <span>Decimal separator</span>
+                  <select value={opts.decimal} onChange={(event) => {
+                    const decimal = event.target.value as Opts['decimal']
+                    setOpts({ ...opts, decimal, thousands: opts.thousands === decimal ? (decimal === ',' ? '.' : ',') : opts.thousands })
+                  }}>
+                    <option value=".">Period (1234.50)</option>
+                    <option value=",">Comma (1234,50)</option>
+                  </select>
+                </label>
+                <label className="export-field">
+                  <span>Thousands separator</span>
+                  <select value={opts.thousands} onChange={(event) => setOpts({ ...opts, thousands: event.target.value as Opts['thousands'] })}>
+                    <option value="">None (1234)</option>
+                    {opts.decimal !== ',' && <option value=",">Comma (1,234)</option>}
+                    {opts.decimal !== '.' && <option value=".">Period (1.234)</option>}
+                    <option value=" ">Space (1 234)</option>
+                  </select>
+                </label>
+                <label className="export-field">
+                  <span>CSV column separator</span>
+                  <select value={opts.delimiter} onChange={(event) => setOpts({ ...opts, delimiter: event.target.value as Opts['delimiter'] })}>
+                    <option value=",">Comma</option>
+                    <option value=";">Semicolon</option>
+                  </select>
+                </label>
+              </div>
+              <p className="export-formatting-note">
+                {format === 'csv'
+                  ? 'CSV uses the selected separators. Values are escaped for commas, quotes and line breaks.'
+                  : 'Excel keeps amounts numeric and dates typed as dates, using the selected display formats.'}
+              </p>
+              {format === 'csv' && opts.decimal === ',' && opts.delimiter === ',' && (
+                <div className="export-inline-warning"><CircleAlert size={15} />The decimal and column separators are both commas. Fields are quoted, but semicolons are more compatible with many spreadsheet locales.</div>
+              )}
+            </div>
+
+            <div className="export-columns-section">
+              <div className="export-subsection-heading">
+                <div><h3>Columns</h3><p>Select the fields to include, then arrange them in the order you want.</p></div>
+                <span className="export-count-pill">{cols.length} selected</span>
+              </div>
+              {cols.length === 0 ? (
+                <div className="export-no-columns"><CircleAlert size={16} />No columns selected. Choose at least one field below.</div>
+              ) : (
+                <div className="export-selected-columns">
+                  {cols.map((column, index) => (
+                    <div className="export-selected-column" key={column.field}>
+                      <span className="export-column-order">{String(index + 1).padStart(2, '0')}</span>
+                      <div className="export-column-name"><strong>{labelOf(column.field)}</strong><small>{column.field}</small></div>
+                      <label className="export-header-field"><span>Export header</span><input value={column.header} onChange={(event) => setCols(cols.map((item, i) => i === index ? { ...item, header: event.target.value } : item))} /></label>
+                      <div className="export-column-actions">
+                        <button type="button" aria-label={`Move ${labelOf(column.field)} up`} disabled={index === 0} onClick={() => move(index, -1)}><ArrowUp size={15} /></button>
+                        <button type="button" aria-label={`Move ${labelOf(column.field)} down`} disabled={index === cols.length - 1} onClick={() => move(index, 1)}><ArrowDown size={15} /></button>
+                        <button type="button" className="remove" aria-label={`Remove ${labelOf(column.field)}`} onClick={() => setCols(cols.filter((_, i) => i !== index))}><X size={15} /></button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="export-available-columns">
+                <p>Available fields</p>
+                <div>
+                  {FIELDS[kind].map((field) => {
+                    const selected = cols.some((column) => column.field === field.key)
+                    return (
+                      <label key={field.key} className={selected ? 'selected' : ''}>
+                        <input type="checkbox" checked={selected} onChange={() => {
+                          setCols(selected
+                            ? cols.filter((column) => column.field !== field.key)
+                            : [...cols, { field: field.key, header: field.label }])
+                        }} />
+                        <span>{field.label}</span>
+                      </label>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="export-template-save">
+              <div className="export-template-copy"><span><LayoutTemplate size={16} /></span><div><strong>Save this layout</strong><small>Reuse the selected columns and formatting next time.</small></div></div>
+              <input aria-label="Layout name" maxLength={60} placeholder="Layout name" value={tmplName} onChange={(event) => setTmplName(event.target.value)} />
+              <button type="button" className="export-secondary-button" onClick={saveTemplate} disabled={!tmplName.trim() || cols.length === 0}>Save layout</button>
+            </div>
+
+            <div className="export-filter-options">
               {kind === 'documents' ? (
                 <>
-                  <label className="flex items-center gap-2">
-                    <input type="checkbox" checked={onlyNew} onChange={(e) => setOnlyNew(e.target.checked)} />
-                    Only items not exported before
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <input type="checkbox" checked={markExported} onChange={(e) => setMarkExported(e.target.checked)} />
-                    Mark as exported after download
-                  </label>
+                  <label className="export-check-option"><input type="checkbox" checked={onlyNew} onChange={(event) => setOnlyNew(event.target.checked)} /><span><strong>Only items not exported before</strong><small>Previously exported documents are excluded from this file.</small></span></label>
+                  <label className="export-check-option"><input type="checkbox" checked={markExported} onChange={(event) => setMarkExported(event.target.checked)} /><span><strong>Mark documents as exported after download</strong><small>This tracks preparation only. Raeez cannot confirm import into other software.</small></span></label>
                 </>
               ) : (
-                <label className="flex items-center gap-2">
-                  <input type="checkbox" checked={skipBad} onChange={(e) => setSkipBad(e.target.checked)} />
-                  Leave out transactions from statements that do not add up
-                </label>
+                <label className="export-check-option"><input type="checkbox" checked={skipBad} onChange={(event) => setSkipBad(event.target.checked)} /><span><strong>Exclude transactions from statements that do not add up</strong><small>Available bank transactions otherwise remain unchanged.</small></span></label>
               )}
             </div>
 
             {warnings.length > 0 && (
-              <ul className="list-disc ml-5 text-sm bg-amber-50 text-amber-900 rounded-lg p-3 pl-8 space-y-1">
-                {warnings.map((w, i) => <li key={i}>{w}</li>)}
-              </ul>
-            )}
-
-            <p className="text-sm text-gray-600">
-              {loading ? 'Loading...' : `${raws.length} row${raws.length === 1 ? '' : 's'} will be exported.`}
-            </p>
-
-            {raws.length > 0 && cols.length > 0 && (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="text-left text-gray-500 border-b">
-                    <tr>{preview.headers.map((h, i) => <th key={i} className="p-2 whitespace-nowrap">{h}</th>)}</tr>
-                  </thead>
-                  <tbody>
-                    {preview.rows.map((r, i) => (
-                      <tr key={i} className="border-b last:border-0">
-                        {r.map((c, k) => <td key={k} className="p-2 whitespace-nowrap">{c}</td>)}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {raws.length > 8 && <p className="text-xs text-gray-400 p-2">Showing the first 8 of {raws.length}.</p>}
+              <div className="export-warning-list" role="status">
+                {warnings.map((warning, index) => <p key={`${index}-${warning}`}><CircleAlert size={15} />{warning}</p>)}
               </div>
             )}
 
-            <button
-              onClick={doDownload}
-              disabled={busy || loading || raws.length === 0 || cols.length === 0}
-              className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm disabled:opacity-50"
-            >
-              {busy ? 'Preparing...' : `Download ${format === 'csv' ? 'CSV' : 'Excel file'}`}
-            </button>
-          </div>
+            <footer className="export-config-footer">
+              <div className="export-record-count">
+                {loading ? <><LoaderCircle className="export-spinner" size={16} />Loading records…</> : <><strong>{raws.length.toLocaleString()}</strong> matching record{raws.length === 1 ? '' : 's'}</>}
+                <small>Only approved documents or existing bank transactions are included.</small>
+              </div>
+              <button type="button" className="export-primary-button" onClick={generatePreview} disabled={!canGeneratePreview}>
+                {loading ? <LoaderCircle className="export-spinner" size={16} /> : <SlidersHorizontal size={16} />}
+                Generate preview <ChevronRight size={15} />
+              </button>
+            </footer>
+          </section>
+
+          {previewReady ? (
+            <section className="export-preview-panel" id="export-preview">
+              <header className="export-panel-heading">
+                <div><p className="export-eyebrow">REVIEW BEFORE DOWNLOAD</p><h2>Export preview</h2><p>These are the same selected records and transformations used to create your file.</p></div>
+                <span className="export-step-chip complete"><Check size={13} />Step 2 · Preview</span>
+              </header>
+              <div className="export-preview-summary">
+                <div><small>Type</small><strong>{kind === 'documents' ? 'Approved documents' : 'Cash book'}</strong></div>
+                <div><small>Client</small><strong>{clientName}</strong></div>
+                <div><small>Date range</small><strong>{dateLabel(from)} – {dateLabel(to)}</strong></div>
+                <div><small>Format</small><strong>{formatLabel}</strong></div>
+                <div><small>Records</small><strong>{raws.length.toLocaleString()}</strong></div>
+              </div>
+              <div className="export-preview-columns">
+                <span>Included columns</span>
+                {withHeaders.map((column, index) => <small key={`${column.field}-${index}`}>{column.header}</small>)}
+              </div>
+
+              {(warnings.length > 0 || missingFields.length > 0) && (
+                <div className="export-preview-notes">
+                  <h3><CircleAlert size={15} />Review these notes</h3>
+                  {warnings.map((warning, index) => <p key={`warning-${index}`}>{warning}</p>)}
+                  {missingFields.map((field) => <p key={field.field}>{field.count} record{field.count === 1 ? '' : 's'} have no {field.label} value. Blank cells are shown as “—” here.</p>)}
+                </div>
+              )}
+
+              {loading ? (
+                <div className="export-preview-empty"><LoaderCircle className="export-spinner" size={18} />Refreshing records…</div>
+              ) : raws.length === 0 ? (
+                <div className="export-preview-empty"><span><FileText size={20} /></span><strong>No records in this date range</strong><p>Adjust the dates or filters to find records. No sample data is shown.</p></div>
+              ) : (
+                <div className="export-preview-table-wrap">
+                  <table className="export-preview-table">
+                    <thead><tr>{preview.headers.map((header, index) => <th key={`${header}-${index}`}>{header}</th>)}</tr></thead>
+                    <tbody>
+                      {preview.rows.map((row, rowIndex) => (
+                        <tr key={rowIndex}>
+                          {row.map((cell, cellIndex) => (
+                            <td className={cell === null || cell === '' ? 'missing' : ''} key={`${rowIndex}-${cellIndex}`}>
+                              {displayCell(cell, preview.types[cellIndex])}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {raws.length > preview.rows.length && <p className="export-preview-caption">Showing {preview.rows.length} of {raws.length.toLocaleString()} records. The download includes every matching record.</p>}
+                  <p className="export-preview-caption">A dash indicates an empty cell in the exported file.</p>
+                </div>
+              )}
+
+              <footer className="export-preview-footer">
+                <button type="button" className="export-secondary-button" onClick={() => setPreviewSignature('')}>Return to configuration</button>
+                <button type="button" className="export-primary-button" onClick={doDownload} disabled={busy || loading || raws.length === 0}>
+                  {busy ? <LoaderCircle className="export-spinner" size={16} /> : format === 'csv' ? <Download size={16} /> : <FileSpreadsheet size={16} />}
+                  {busy ? 'Preparing file…' : `Download ${format === 'csv' ? 'CSV' : 'Excel'}`}
+                </button>
+              </footer>
+            </section>
+          ) : (
+            <section className="export-preview-prompt">
+              <span><FileSpreadsheet size={18} /></span><div><strong>Preview before you download</strong><p>Generate a preview to review the selected rows, columns, warnings and file format.</p></div>
+              {previewSignature && <small>Settings have changed. Generate a new preview to continue.</small>}
+            </section>
+          )}
+
+          <section className="export-history-panel">
+            <header className="export-section-heading">
+              <div><p className="export-eyebrow">RECENT ACTIVITY</p><h2>Export history</h2><p>Recent export actions recorded for {clientName}.</p></div>
+              <span className="export-history-count">{history.length} shown</span>
+            </header>
+            {historyError ? (
+              <div className="export-history-empty"><CircleAlert size={16} />{historyError}</div>
+            ) : historyLoading ? (
+              <div className="export-history-empty"><LoaderCircle className="export-spinner" size={16} />Loading export history…</div>
+            ) : history.length === 0 ? (
+              <div className="export-history-empty"><FileText size={16} />No prior exports are recorded for this client.</div>
+            ) : (
+              <div className="export-history-table-wrap">
+                <table className="export-history-table">
+                  <thead><tr><th>Exported</th><th>Type</th><th>Format</th><th className="numeric">Records</th><th>Generated by</th><th>Tracking</th></tr></thead>
+                  <tbody>
+                    {history.map((item) => {
+                      const details = item.details ?? {}
+                      const tracking = details.tracking_status === 'marked'
+                        ? 'Marked as exported'
+                        : details.tracking_status === 'failed'
+                          ? 'Not updated'
+                          : details.tracking_status === 'not_requested'
+                            ? 'Not requested'
+                            : 'Not recorded'
+                      return (
+                        <tr key={item.id}>
+                          <td>{new Date(item.created_at).toLocaleString('en-ZA', { dateStyle: 'medium', timeStyle: 'short' })}</td>
+                          <td>{item.entity === 'cashbook' ? 'Cash book' : 'Approved documents'}</td>
+                          <td>{details.format === 'xlsx' ? 'Excel' : details.format?.toUpperCase() ?? '—'}</td>
+                          <td className="numeric">{typeof details.rows === 'number' ? details.rows.toLocaleString() : '—'}</td>
+                          <td>{item.user_id ? item.user_id === currentUserId ? 'You' : 'Practice member' : 'Unknown'}</td>
+                          <td><span className={`export-history-status ${tracking === 'Marked as exported' ? 'marked' : ''}`}>{tracking}</span></td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="export-history-note">“Exported” means the file was prepared and downloaded. It does not confirm import into the destination accounting software.</p>
+          </section>
         </>
       )}
     </main>

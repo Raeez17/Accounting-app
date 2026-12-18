@@ -1,10 +1,17 @@
 import { NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import type {
+  ContentBlockParam,
+  DocumentBlockParam,
+  ImageBlockParam,
+  Message,
+  Tool,
+} from '@anthropic-ai/sdk/resources/messages/messages'
 import { createClient } from '@supabase/supabase-js'
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
 import { friendlyError } from '@/lib/extract'
 import { check, blocked } from '@/lib/rateLimit'
-import { Txn, explain, orderChronological, summarise, withKeys } from '@/lib/bank'
+import { Txn, orderChronological, summarise, withKeys } from '@/lib/bank'
 
 export const maxDuration = 60
 
@@ -25,7 +32,7 @@ Rules:
 
 const nullable = (t: string, description?: string) => ({ type: [t, 'null'], ...(description ? { description } : {}) })
 
-const TOOL = {
+const TOOL: Tool = {
   name: 'record_statement',
   description: 'Record the transactions and balances read from a bank statement.',
   input_schema: {
@@ -55,15 +62,26 @@ const TOOL = {
   },
 }
 
-const num = (v: any): number | null => {
+const num = (v: unknown): number | null => {
   if (v === null || v === undefined || v === '') return null
   const n = typeof v === 'number' ? v : Number(String(v).replace(/[^0-9.\-]/g, ''))
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : null
 }
 
-const isoDate = (v: any): string | null => {
+const isoDate = (v: unknown): string | null => {
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null
-  return Number.isNaN(Date.parse(v)) ? null : v
+  const date = new Date(`${v}T00:00:00.000Z`)
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== v ? null : v
+}
+
+type StatementExtraction = {
+  bank_name?: unknown
+  statement_start?: unknown
+  statement_end?: unknown
+  opening_balance?: unknown
+  closing_balance?: unknown
+  transactions: unknown[]
+  notes?: unknown
 }
 
 export async function POST(req: Request) {
@@ -74,6 +92,9 @@ export async function POST(req: Request) {
   if (!apiKey) return NextResponse.json({ ok: false, error: 'ANTHROPIC_API_KEY is missing.' }, { status: 500 })
 
   const body = await req.json().catch(() => null)
+  if (body?.action !== 'preview') {
+    return NextResponse.json({ ok: false, error: 'Extract the statement for review before confirming an import.' }, { status: 400 })
+  }
   const documentId = body?.documentId
   if (typeof documentId !== 'string') {
     return NextResponse.json({ ok: false, error: 'Missing document.' }, { status: 400 })
@@ -101,12 +122,13 @@ export async function POST(req: Request) {
   }
   const rl = blocked(await check('bank:' + doc.practice_id, 30, 3600))
   if (rl) return rl
-  const { data: who } = await userClient.auth.getUser()
-
-  const { count: already } = await supabaseAdmin
+  const { count: already, error: alreadyError } = await supabaseAdmin
     .from('bank_imports')
     .select('id', { count: 'exact', head: true })
     .eq('document_id', doc.id)
+  if (alreadyError) {
+    return NextResponse.json({ ok: false, error: 'Could not check whether this statement was already imported.' }, { status: 500 })
+  }
   if ((already ?? 0) > 0) {
     return NextResponse.json({ ok: false, error: 'This statement was already read. Delete that import first to read it again.' })
   }
@@ -114,12 +136,15 @@ export async function POST(req: Request) {
   const limit = Number(process.env.AI_DAILY_LIMIT || 200)
   const startOfDay = new Date()
   startOfDay.setUTCHours(0, 0, 0, 0)
-  const { count: today } = await supabaseAdmin
+  const { count: today, error: dailyError } = await supabaseAdmin
     .from('bank_imports')
     .select('id', { count: 'exact', head: true })
     .eq('practice_id', doc.practice_id)
     .eq('source', 'ai')
     .gte('created_at', startOfDay.toISOString())
+  if (dailyError) {
+    return NextResponse.json({ ok: false, error: 'Could not verify the daily AI reading limit.' }, { status: 500 })
+  }
   if ((today ?? 0) >= limit) {
     return NextResponse.json({ ok: false, error: 'Daily AI reading limit reached. Try again tomorrow.' }, { status: 429 })
   }
@@ -135,30 +160,31 @@ export async function POST(req: Request) {
   if (dl.error || !dl.data) return NextResponse.json({ ok: false, error: 'Could not read the file from storage.' })
   const b64 = Buffer.from(await dl.data.arrayBuffer()).toString('base64')
 
-  const fileBlock = isPdf
+  const fileBlock: DocumentBlockParam | ImageBlockParam = isPdf
     ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64 } }
     : { type: 'image', source: { type: 'base64', media_type: type, data: b64 } }
 
-  let msg: any
+  let msg: Message
   try {
     const anthropic = new Anthropic({ apiKey })
     msg = await anthropic.messages.create({
       model: MODEL,
       max_tokens: 16000,
       system: SYSTEM,
-      tools: [TOOL] as any,
+      tools: [TOOL],
       messages: [
         {
           role: 'user',
           content: [
             fileBlock,
             { type: 'text', text: 'Read this bank statement, then record every transaction by calling the record_statement tool. Do not reply with text.' },
-          ] as any,
+          ] satisfies ContentBlockParam[],
         },
       ],
     })
-  } catch (e: any) {
-    console.error('bank read: api error ->', e?.status, e?.message)
+  } catch (e: unknown) {
+    const status = typeof e === 'object' && e !== null && 'status' in e ? e.status : undefined
+    console.error('bank read: api error ->', status, e instanceof Error ? e.message : String(e))
     return NextResponse.json({ ok: false, error: friendlyError(e) })
   }
 
@@ -169,26 +195,37 @@ export async function POST(req: Request) {
     })
   }
 
-  const block = msg.content.find((b: any) => b.type === 'tool_use')
-  const r: any = block?.input
-  if (!r || !Array.isArray(r.transactions)) {
+  const block = msg.content.find((item) => item.type === 'tool_use')
+  if (
+    !block ||
+    typeof block.input !== 'object' ||
+    block.input === null ||
+    !('transactions' in block.input) ||
+    !Array.isArray(block.input.transactions)
+  ) {
     return NextResponse.json({ ok: false, error: 'The AI did not return data in the expected format. Try again.' })
   }
+  const r = block.input as StatementExtraction
 
   const txns: Txn[] = []
   let skipped = 0
-  for (const t of r.transactions) {
-    const date = isoDate(t?.date)
-    const amount = num(t?.amount)
+  for (const transaction of r.transactions) {
+    if (typeof transaction !== 'object' || transaction === null) {
+      skipped++
+      continue
+    }
+    const row = transaction as Record<string, unknown>
+    const date = isoDate(row.date)
+    const amount = num(row.amount)
     if (!date || amount === null) {
       skipped++
       continue
     }
     txns.push({
       txn_date: date,
-      description: String(t?.description ?? '').trim().slice(0, 300),
+      description: String(row.description ?? '').trim().slice(0, 300),
       amount,
-      balance: num(t?.balance),
+      balance: num(row.balance),
     })
   }
   if (txns.length === 0) {
@@ -199,62 +236,37 @@ export async function POST(req: Request) {
   const ordered = orderChronological(txns)
   const s = summarise(ordered, num(r.opening_balance), num(r.closing_balance))
   const dates = ordered.map((t) => t.txn_date).sort()
+  const keyed = withKeys(ordered)
+  const existingKeys = new Set<string>()
+  for (let offset = 0; offset < keyed.length; offset += 500) {
+    const result = await supabaseAdmin
+      .from('bank_transactions')
+      .select('dedupe_key')
+      .eq('client_id', doc.client_id)
+      .in('dedupe_key', keyed.slice(offset, offset + 500).map((transaction) => transaction.dedupe_key))
+    if (result.error) {
+      return NextResponse.json({ ok: false, error: 'Could not check for existing transactions.' }, { status: 500 })
+    }
+    for (const row of result.data ?? []) existingKeys.add(row.dedupe_key)
+  }
 
   const notes: string[] = []
-  const check = explain(s)
-  if (check) notes.push(check)
   if (skipped > 0) notes.push(`${skipped} lines could not be read and were left out.`)
   if (typeof r.notes === 'string' && r.notes.trim()) notes.push('AI note: ' + r.notes.trim().slice(0, 200))
 
-  const imp = await supabaseAdmin
-    .from('bank_imports')
-    .insert({
-      practice_id: doc.practice_id,
-      client_id: doc.client_id,
-      document_id: doc.id,
-      source: 'ai',
-      file_name: doc.original_name,
+  return NextResponse.json({
+    ok: true,
+    preview: {
       bank_name: typeof r.bank_name === 'string' ? r.bank_name.slice(0, 100) : null,
       statement_start: isoDate(r.statement_start) ?? dates[0],
       statement_end: isoDate(r.statement_end) ?? dates[dates.length - 1],
       opening_balance: s.opening,
       closing_balance: s.closing,
-      row_count: 0,
       reconciles: s.reconciles,
       note: notes.length ? notes.join(' ') : null,
-      created_by: who.user?.id ?? null,
-    })
-    .select('id')
-    .single()
-  if (imp.error || !imp.data) {
-    return NextResponse.json({ ok: false, error: 'Could not save the import: ' + (imp.error?.message ?? '') })
-  }
-
-  const keyed = withKeys(ordered)
-  let inserted = 0
-  for (let i = 0; i < keyed.length; i += 500) {
-    const batch = keyed.slice(i, i + 500).map((t) => ({
-      practice_id: doc.practice_id,
-      client_id: doc.client_id,
-      import_id: imp.data.id,
-      ...t,
-    }))
-    const ins = await supabaseAdmin
-      .from('bank_transactions')
-      .upsert(batch, { onConflict: 'client_id,dedupe_key', ignoreDuplicates: true })
-      .select('id')
-    if (ins.error) {
-      await supabaseAdmin.from('bank_imports').delete().eq('id', imp.data.id)
-      return NextResponse.json({ ok: false, error: 'Could not save the transactions: ' + ins.error.message })
-    }
-    inserted += ins.data?.length ?? 0
-  }
-  await supabaseAdmin.from('bank_imports').update({ row_count: inserted }).eq('id', imp.data.id)
-
-  return NextResponse.json({
-    ok: true,
-    rows: inserted,
-    reconciles: s.reconciles,
-    note: notes.length ? notes.join(' ') : null,
+      transactions: ordered,
+      skipped,
+      potential_duplicates: existingKeys.size,
+    },
   })
 }

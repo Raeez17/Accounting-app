@@ -100,33 +100,38 @@ export default function ClientForm({ practiceId, clientId, initial, onSaved, onC
     }
   }
 
-  const input = 'w-full border rounded-lg p-2 bg-white'
-  const label = 'text-xs text-gray-500 block mb-1'
+  const inputClass = 'client-form-input'
+  const label = 'client-form-label'
 
   return (
-    <div className="space-y-4">
-      <div>
-        <label className={label}>Client / business name *</label>
-        <input className={input} value={v.name} onChange={set('name')} />
-      </div>
-      <div className="grid sm:grid-cols-2 gap-4">
+    <div className="client-form">
+      <div className="client-form-section">
+        <p className="client-form-section-title">Client details</p>
         <div>
-          <label className={label}>Contact person</label>
-          <input className={input} value={v.contact_name} onChange={set('contact_name')} />
+          <label className={label}>Client / business name *</label>
+          <input className={inputClass} value={v.name} onChange={set('name')} placeholder="Enter business name" />
+        </div>
+        <div className="client-form-grid">
+          <div>
+            <label className={label}>Contact person</label>
+            <input className={inputClass} value={v.contact_name} onChange={set('contact_name')} placeholder="Full name" />
+          </div>
+          <div>
+            <label className={label}>Phone</label>
+            <input className={inputClass} value={v.phone} onChange={set('phone')} placeholder="+27..." />
+          </div>
         </div>
         <div>
-          <label className={label}>Phone (e.g. +27821234567)</label>
-          <input className={input} value={v.phone} onChange={set('phone')} />
+          <label className={label}>Email</label>
+          <input className={inputClass} type="email" value={v.email} onChange={set('email')} placeholder="name@business.com" />
         </div>
       </div>
-      <div>
-        <label className={label}>Email</label>
-        <input className={input} value={v.email} onChange={set('email')} />
-      </div>
-      <div className="grid sm:grid-cols-3 gap-4">
+      <div className="client-form-section">
+        <p className="client-form-section-title">Bookkeeping preferences</p>
+        <div className="client-form-grid three">
         <div>
           <label className={label}>Preferred channel</label>
-          <select className={input} value={v.preferred_channel} onChange={set('preferred_channel')}>
+          <select className={inputClass} value={v.preferred_channel} onChange={set('preferred_channel')}>
             <option value="whatsapp">WhatsApp</option>
             <option value="email">Email</option>
             <option value="sms">SMS</option>
@@ -134,14 +139,14 @@ export default function ClientForm({ practiceId, clientId, initial, onSaved, onC
         </div>
         <div>
           <label className={label}>Period</label>
-          <select className={input} value={v.period_type} onChange={set('period_type')}>
+          <select className={inputClass} value={v.period_type} onChange={set('period_type')}>
             <option value="monthly">Monthly</option>
             <option value="quarterly">Quarterly</option>
           </select>
         </div>
         <div>
           <label className={label}>Checklist template</label>
-          <select className={input} value={v.template_id} onChange={set('template_id')}>
+          <select className={inputClass} value={v.template_id} onChange={set('template_id')}>
             <option value="">None</option>
             {templates.map((t) => (
               <option key={t.id} value={t.id}>{t.name}</option>
@@ -151,10 +156,10 @@ export default function ClientForm({ practiceId, clientId, initial, onSaved, onC
       </div>
       <div>
         <label className={label}>Notes</label>
-        <textarea className={input} rows={3} value={v.notes} onChange={set('notes')} />
+        <textarea className={inputClass} rows={3} value={v.notes} onChange={set('notes')} placeholder="Internal bookkeeping notes" />
       </div>
       {clientId && (
-        <label className="flex items-center gap-2 text-sm">
+        <label className="client-form-checkbox">
           <input
             type="checkbox"
             checked={v.chasing_paused}
@@ -163,19 +168,20 @@ export default function ClientForm({ practiceId, clientId, initial, onSaved, onC
           Pause reminders for this client (holiday, dispute)
         </label>
       )}
-      {error && <p className="text-red-600 text-sm">{error}</p>}
-      <div className="flex gap-3">
+      {error && <p className="client-form-error">{error}</p>}
+      <div className="client-form-actions">
         <button
           onClick={save}
           disabled={saving}
-          className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm disabled:opacity-50"
+          className="primary-button"
         >
-          {saving ? 'Saving...' : 'Save'}
+          {saving ? 'Saving...' : 'Save client'}
         </button>
         {onCancel && (
-          <button onClick={onCancel} className="px-4 py-2 text-sm text-gray-600">Cancel</button>
+          <button onClick={onCancel} className="secondary-button">Cancel</button>
         )}
       </div>
+    </div>
     </div>
   )
 }

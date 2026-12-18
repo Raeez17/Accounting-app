@@ -8,10 +8,14 @@ export default function NewClientPage() {
   if (!practice) return <p className="p-10">Loading...</p>
 
   return (
-    <main className="max-w-2xl mx-auto p-8 space-y-4">
-      <Link href="/clients" className="text-sm text-blue-600">← Clients</Link>
-      <h1 className="text-xl font-semibold">Add client</h1>
-      <div className="bg-white rounded-xl shadow p-6">
+    <main className="client-form-page">
+      <Link href="/clients" className="client-back-link">← Back to clients</Link>
+      <div className="client-form-heading">
+        <p className="clients-eyebrow">Client management</p>
+        <h1>Add client</h1>
+        <p>Create a client record and set their bookkeeping preferences.</p>
+      </div>
+      <div className="client-form-panel">
         <ClientForm practiceId={practice.id} />
       </div>
     </main>

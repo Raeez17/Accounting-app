@@ -54,27 +54,37 @@ export default function OnboardingPage() {
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-gray-50 p-6">
-      <div className="w-full max-w-sm bg-white rounded-xl shadow p-8 space-y-4">
-        <h1 className="text-2xl font-semibold">Set up your practice</h1>
-        <p className="text-sm text-gray-600">
-          This is the name your clients will see on reminders and upload links.
-        </p>
-        <input
-          className="w-full border rounded-lg p-2"
-          placeholder="e.g. Smith & Co Bookkeeping"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        {error && <p className="text-red-600 text-sm">{error}</p>}
+    <main className="auth-page">
+      <section className="auth-card" aria-labelledby="auth-title">
+        <div className="auth-brand">
+          <span className="auth-brand-mark" aria-hidden="true">R</span>
+          <span>Raeez Bookkeeping</span>
+        </div>
+        <div className="auth-heading">
+          <p>GET STARTED</p>
+          <h1 id="auth-title">Set up your practice</h1>
+          <span>This is the name your clients will see on reminders and upload links.</span>
+        </div>
+        <label className="auth-field">
+          <span>Practice name</span>
+          <input
+            autoComplete="organization"
+            required
+            placeholder="e.g. Smith & Co Bookkeeping"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        {error && <p className="auth-feedback error" role="alert">{error}</p>}
         <button
+          type="button"
           onClick={handleCreate}
           disabled={loading}
-          className="w-full bg-blue-600 text-white rounded-lg p-2 disabled:opacity-50"
+          className="auth-primary-button"
         >
-          {loading ? 'Creating...' : 'Create practice'}
+          {loading ? 'Creating…' : 'Create practice'}
         </button>
-      </div>
+      </section>
     </main>
   )
 }

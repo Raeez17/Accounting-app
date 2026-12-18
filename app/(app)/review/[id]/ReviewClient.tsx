@@ -1,11 +1,29 @@
 'use client'
+
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Download,
+  Expand,
+  Minus,
+  Plus,
+  RotateCw,
+  Sparkles,
+  X,
+  CircleAlert,
+  FileText,
+  LoaderCircle,
+} from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { usePractice } from '@/lib/usePractice'
 import { checkItem, toNum } from '@/lib/validate'
 import { canWrite } from '@/lib/roles'
+import DatePicker from '@/components/DatePicker'
+import FilterMenu from '@/components/FilterMenu'
 
 type Doc = {
   id: string
@@ -49,8 +67,16 @@ const emptyForm: Form = {
   notes: '',
 }
 
-const one = (v: any) => (Array.isArray(v) ? v[0] ?? null : v ?? null)
-const s = (v: any) => (v === null || v === undefined ? '' : String(v))
+const DOCUMENT_TYPES = [
+  { value: 'invoice', label: 'Invoice' },
+  { value: 'receipt', label: 'Receipt / slip' },
+  { value: 'bank_statement', label: 'Bank statement' },
+  { value: 'payroll', label: 'Payroll' },
+  { value: 'other', label: 'Other' },
+]
+
+const one = (value: any) => (Array.isArray(value) ? value[0] ?? null : value ?? null)
+const s = (value: any) => (value === null || value === undefined ? '' : String(value))
 
 export default function ReviewClient() {
   const { id } = useParams<{ id: string }>()
@@ -66,9 +92,27 @@ export default function ReviewClient() {
   const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [zoom, setZoom] = useState(100)
+  const [rotation, setRotation] = useState(0)
+  const [queueIds, setQueueIds] = useState<string[]>([])
 
   useEffect(() => {
     setToday(new Date().toISOString().slice(0, 10))
+  }, [])
+
+  const loadQueue = useCallback(async () => {
+    const { data } = await supabase
+      .from('documents')
+      .select('id, extracted_items(status)')
+      .order('uploaded_at', { ascending: true })
+      .limit(300)
+    const ids = ((data as any[]) ?? [])
+      .filter((row) => {
+        const extracted = one(row.extracted_items)
+        return !extracted || ['needs_review', 'ready', 'failed'].includes(extracted.status)
+      })
+      .map((row) => row.id)
+    setQueueIds(ids)
   }, [])
 
   const load = useCallback(async () => {
@@ -85,44 +129,44 @@ export default function ReviewClient() {
       setError(error?.message ?? 'Document not found.')
       return
     }
-    const d: any = data
-    const doc: Doc = {
-      ...d,
-      clients: one(d.clients),
-      checklist_items: one(d.checklist_items),
-      periods: one(d.periods),
-      extracted_items: one(d.extracted_items),
+    const dataRow: any = data
+    const nextDoc: Doc = {
+      ...dataRow,
+      clients: one(dataRow.clients),
+      checklist_items: one(dataRow.checklist_items),
+      periods: one(dataRow.periods),
+      extracted_items: one(dataRow.extracted_items),
     }
-    setDoc(doc)
+    setDoc(nextDoc)
+    setZoom(100)
+    setRotation(0)
 
-    const x = doc.extracted_items
-    setForm(
-      x
-        ? {
-            doc_type: x.doc_type ?? 'invoice',
-            supplier: s(x.supplier),
-            document_number: s(x.document_number),
-            document_date: s(x.document_date),
-            currency: x.currency ?? 'ZAR',
-            subtotal: s(x.subtotal),
-            tax: s(x.tax),
-            total: s(x.total),
-            opening_balance: s(x.opening_balance),
-            closing_balance: s(x.closing_balance),
-            notes: s(x.notes),
-          }
-        : emptyForm
-    )
+    const extracted = nextDoc.extracted_items
+    setForm(extracted ? {
+      doc_type: extracted.doc_type ?? 'invoice',
+      supplier: s(extracted.supplier),
+      document_number: s(extracted.document_number),
+      document_date: s(extracted.document_date),
+      currency: extracted.currency ?? 'ZAR',
+      subtotal: s(extracted.subtotal),
+      tax: s(extracted.tax),
+      total: s(extracted.total),
+      opening_balance: s(extracted.opening_balance),
+      closing_balance: s(extracted.closing_balance),
+      notes: s(extracted.notes),
+    } : emptyForm)
 
-    const signed = await supabase.storage.from('documents').createSignedUrl(doc.storage_path, 3600)
+    const signed = await supabase.storage.from('documents').createSignedUrl(nextDoc.storage_path, 3600)
     setUrl(signed.data?.signedUrl ?? '')
   }, [id])
 
   useEffect(() => {
-    if (practice) load()
-  }, [practice, load])
+    if (practice) {
+      load()
+      loadQueue()
+    }
+  }, [practice, load, loadQueue])
 
-  // Duplicate check: same client, supplier, total and date on another document
   useEffect(() => {
     if (!doc) return
     const total = toNum(form.total)
@@ -130,7 +174,7 @@ export default function ReviewClient() {
       setDuplicate(false)
       return
     }
-    const safe = form.supplier.trim().replace(/[%_\\]/g, (m) => '\\' + m)
+    const safe = form.supplier.trim().replace(/[%_\\]/g, (match) => '\\' + match)
     supabase
       .from('extracted_items')
       .select('id', { count: 'exact', head: true })
@@ -142,40 +186,38 @@ export default function ReviewClient() {
       .then(({ count }) => setDuplicate((count ?? 0) > 0))
   }, [doc, form.supplier, form.total, form.document_date])
 
-  const flags = useMemo(
-    () =>
-      checkItem(
-        {
-          doc_type: form.doc_type,
-          supplier: form.supplier,
-          document_date: form.document_date,
-          subtotal: toNum(form.subtotal),
-          tax: toNum(form.tax),
-          total: toNum(form.total),
-          opening_balance: toNum(form.opening_balance),
-          closing_balance: toNum(form.closing_balance),
-        },
-        doc?.periods ?? null,
-        today,
-        duplicate
-      ),
-    [form, doc, today, duplicate]
-  )
+  const flags = useMemo(() => checkItem(
+    {
+      doc_type: form.doc_type,
+      supplier: form.supplier,
+      document_date: form.document_date,
+      subtotal: toNum(form.subtotal),
+      tax: toNum(form.tax),
+      total: toNum(form.total),
+      opening_balance: toNum(form.opening_balance),
+      closing_balance: toNum(form.closing_balance),
+    },
+    doc?.periods ?? null,
+    today,
+    duplicate
+  ), [form, doc, today, duplicate])
 
-  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
-    setForm({ ...form, [k]: e.target.value })
+  const set = (key: keyof Form) => (
+    event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
+  ) => setForm({ ...form, [key]: event.target.value })
+  const setValue = (key: keyof Form, value: string) =>
+    setForm((current) => ({ ...current, [key]: value }))
 
   async function goNext() {
-    const { data } = await supabase
-      .from('documents')
-      .select('id, extracted_items(status)')
-      .order('uploaded_at', { ascending: true })
-      .limit(300)
-    const todo = ((data as any[]) ?? []).filter((d) => {
-      const x = one(d.extracted_items)
-      return d.id !== id && (!x || x.status === 'needs_review' || x.status === 'ready' || x.status === 'failed')
-    })
-    router.push(todo.length > 0 ? `/review/${todo[0].id}` : '/review')
+    const index = queueIds.indexOf(id)
+    const nextId = index >= 0 && index + 1 < queueIds.length ? queueIds[index + 1] : null
+    router.push(nextId ? `/review/${nextId}` : '/review')
+  }
+
+  async function goPrevious() {
+    const index = queueIds.indexOf(id)
+    const previousId = index > 0 ? queueIds[index - 1] : null
+    if (previousId) router.push(`/review/${previousId}`)
   }
 
   async function save(status: 'needs_review' | 'approved' | 'rejected', thenNext: boolean) {
@@ -184,10 +226,9 @@ export default function ReviewClient() {
     setMessage('')
     setSaving(true)
 
-    const { data: u } = await supabase.auth.getUser()
+    const { data: auth } = await supabase.auth.getUser()
     const isBank = form.doc_type === 'bank_statement'
     const decided = status === 'approved' || status === 'rejected'
-
     const payload = {
       practice_id: doc.practice_id,
       document_id: doc.id,
@@ -207,7 +248,7 @@ export default function ReviewClient() {
       flags,
       status,
       source: doc.extracted_items?.source ?? 'manual',
-      reviewed_by: decided ? u.user?.id ?? null : null,
+      reviewed_by: decided ? auth.user?.id ?? null : null,
       reviewed_at: decided ? new Date().toISOString() : null,
     }
 
@@ -217,24 +258,21 @@ export default function ReviewClient() {
       setError(error.message)
       return
     }
-
     if (decided) {
       await supabase.from('audit_log').insert({
         practice_id: doc.practice_id,
-        user_id: u.user?.id ?? null,
+        user_id: auth.user?.id ?? null,
         action: status === 'approved' ? 'approve' : 'reject',
         entity: 'document',
         entity_id: doc.id,
         details: { flags },
       })
     }
-
     setSaving(false)
-    if (thenNext) {
-      await goNext()
-    } else {
+    if (thenNext) await goNext()
+    else {
       setMessage(status === 'needs_review' ? 'Draft saved.' : `Marked ${status}.`)
-      load()
+      await load()
     }
   }
 
@@ -244,210 +282,212 @@ export default function ReviewClient() {
     setError('')
     setMessage('')
     setReading(true)
-    const { data: s } = await supabase.auth.getSession()
-    const res = await fetch('/api/extract', {
+    const { data: session } = await supabase.auth.getSession()
+    const response = await fetch('/api/extract', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${s.session?.access_token ?? ''}`,
+        Authorization: `Bearer ${session.session?.access_token ?? ''}`,
       },
       body: JSON.stringify({ documentId: doc.id }),
     })
-    const j = await res.json().catch(() => ({ ok: false, error: 'Unexpected response.' }))
+    const result = await response.json().catch(() => ({ ok: false, error: 'Unexpected response.' }))
     setReading(false)
-    if (!j.ok) {
-      setError(j.error ?? 'Could not read this document.')
+    if (!result.ok) {
+      setError(result.error ?? 'Could not read this document.')
       return
     }
     await load()
     setMessage('Filled by AI. Check every field against the document before approving.')
   }
 
-  function popOutDocument() {
-    if (url) window.open(url, 'doc-' + id, 'width=900,height=1000')
+  function downloadOriginal() {
+    if (url) window.open(url, '_blank', 'noopener,noreferrer')
   }
 
   if (!practice) return <p className="p-10">Loading...</p>
-  if (!doc) return <p className="p-10 text-red-600">{error || 'Loading...'}</p>
+  if (!doc) {
+    return (
+      <main className="document-review-page">
+        <div className={error ? 'document-load-state error' : 'document-load-state'} role={error ? 'alert' : 'status'}>
+          {error ? <CircleAlert size={18} /> : <LoaderCircle className="spin" size={18} />}
+          <span>{error || 'Loading document...'}</span>
+          {error && <button type="button" onClick={() => { void load() }}>Try again</button>}
+        </div>
+      </main>
+    )
+  }
 
   const status = doc.extracted_items?.status
   const canEdit = canWrite(practice.role)
   const isBank = form.doc_type === 'bank_statement'
   const isPdf = doc.mime_type === 'application/pdf'
-  const input = 'w-full border rounded-lg p-2 bg-white'
-  const label = 'text-xs text-gray-500 block mb-1'
+  const queueIndex = queueIds.indexOf(id)
+  const remaining = queueIndex >= 0 ? queueIds.length - queueIndex : queueIds.length
+  const aiStatus = status === 'ready' ? 'AI ready' : status === 'needs_review' ? 'Needs human review' : status === 'failed' ? 'Extraction failed' : 'Not processed'
 
   return (
-    <main className="min-h-screen bg-gray-50">
-      <header className="bg-white border-b px-6 py-3 flex items-center justify-between">
-        <div>
-          <Link href="/review" className="text-sm text-blue-600">← Review queue</Link>
-          <h1 className="text-lg font-semibold">
-            {doc.clients?.name} · {doc.checklist_items?.label ?? 'General'}
-          </h1>
-          <p className="text-xs text-gray-500">
-            {doc.original_name}
-            {doc.periods ? ` · period ${doc.periods.start_date} to ${doc.periods.end_date}` : ''}
-            {status ? ` · ${status.replace('_', ' ')}` : ''}
-          </p>
+    <main className="document-review-page">
+      <header className="document-review-header">
+        <div className="document-review-title">
+          <Link href="/review" aria-label="Back to review queue"><ArrowLeft size={17} /></Link>
+          <div>
+            <p>{doc.clients?.name || 'Unassigned client'}</p>
+            <h1>{doc.original_name}</h1>
+          </div>
         </div>
-        <div className="flex gap-3">
-          <button
-            onClick={readWithAi}
-            disabled={reading || !canEdit ||status === 'approved' || status === 'rejected'}
-            className="bg-blue-600 text-white rounded-lg px-3 py-2 text-sm disabled:opacity-50"
-          >
-            {reading ? 'Reading...' : 'Read with AI'}
-          </button>
-          <button onClick={popOutDocument} className="border rounded-lg px-3 py-2 text-sm bg-white">
-            Pop out document
-          </button>
-          <button
-            onClick={() => window.open(window.location.href, '_blank', 'width=700,height=950')}
-            className="border rounded-lg px-3 py-2 text-sm bg-white"
-          >
-            Pop out form
-          </button>
+        <div className="document-review-position">
+          <span>{aiStatus}</span>
+          {queueIndex >= 0 && <strong>Document {queueIndex + 1} of {queueIds.length} · {remaining} remaining</strong>}
+        </div>
+        <div className="document-review-nav">
+          <button type="button" onClick={goPrevious} disabled={queueIndex <= 0} aria-label="Previous document"><ArrowLeft size={16} /></button>
+          <button type="button" onClick={goNext} aria-label="Next document"><ArrowRight size={16} /></button>
         </div>
       </header>
 
-      <div className="grid md:grid-cols-2 gap-4 p-4">
-        {/* Document viewer */}
-        <div className="bg-white rounded-xl shadow overflow-auto h-[calc(100vh-170px)]">
-          {!url && <p className="p-6 text-gray-500">Loading document...</p>}
-          {url && isPdf && <iframe src={url} className="w-full h-full" title="Document" />}
-          {url && !isPdf && (
-            <img src={url} alt="Document" className="w-full object-contain" />
-          )}
-          {url && !isPdf && doc.mime_type?.includes('hei') && (
-            <p className="p-3 text-xs text-amber-700">
-              This photo format may not display in your browser. Use "Pop out document" or ask for a JPG.
-            </p>
-          )}
-        </div>
-
-        {/* Form */}
-        <div className="bg-white rounded-xl shadow p-5 space-y-4 overflow-auto h-[calc(100vh-170px)]">
-          {!canEdit && (
-            <p className="text-sm bg-gray-100 text-gray-700 rounded-lg p-3">
-              You have read-only access, so you can look at this document but not approve or change it.
-            </p>
-          )}
-          {message && <p className="text-green-700 text-sm">{message}</p>}
-          {error && <p className="text-red-600 text-sm">{error}</p>}
-          {doc.extracted_items?.source === 'ai' && (
-            <p className="text-sm bg-blue-50 text-blue-900 rounded-lg p-3">
-              Filled by AI
-              {doc.extracted_items.confidence != null
-                ? ` (it rated itself ${Math.round(Number(doc.extracted_items.confidence) * 100)}% sure)`
-                : ''}
-              . Check every field against the original. The AI can be confidently wrong.
-            </p>
-          )}
-
-          <div className="grid grid-cols-2 gap-3">
+      <div className="document-review-workspace">
+        <section className="document-viewer-panel">
+          <div className="document-viewer-toolbar">
             <div>
-              <label className={label}>Document type</label>
-              <select className={input} value={form.doc_type} onChange={set('doc_type')}>
-                <option value="invoice">Invoice</option>
-                <option value="receipt">Receipt / slip</option>
-                <option value="bank_statement">Bank statement</option>
-                <option value="payroll">Payroll</option>
-                <option value="other">Other</option>
-              </select>
+              <span><FileText size={15} /></span>
+              <strong>{doc.original_name}</strong>
             </div>
-            <div>
-              <label className={label}>Currency</label>
-              <input className={input} value={form.currency} onChange={set('currency')} />
+            <div className="viewer-controls">
+              <button type="button" onClick={() => setZoom((value) => Math.max(50, value - 10))} aria-label="Zoom out"><Minus size={15} /></button>
+              <span>{zoom}%</span>
+              <button type="button" onClick={() => setZoom((value) => Math.min(200, value + 10))} aria-label="Zoom in"><Plus size={15} /></button>
+              <button type="button" onClick={() => setZoom(100)} aria-label="Fit document"><Expand size={15} /></button>
+              {!isPdf && <button type="button" onClick={() => setRotation((value) => (value + 90) % 360)} aria-label="Rotate document"><RotateCw size={15} /></button>}
+              <button type="button" onClick={downloadOriginal} disabled={!url} aria-label="Download original"><Download size={15} /></button>
             </div>
           </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={label}>{isBank ? 'Bank' : 'Supplier'}</label>
-              <input className={input} value={form.supplier} onChange={set('supplier')} />
-            </div>
-            <div>
-              <label className={label}>{isBank ? 'Statement / account no.' : 'Document number'}</label>
-              <input className={input} value={form.document_number} onChange={set('document_number')} />
-            </div>
-          </div>
-
-          <div>
-            <label className={label}>{isBank ? 'Statement date' : 'Document date'}</label>
-            <input type="date" className={input} value={form.document_date} onChange={set('document_date')} />
-          </div>
-
-          {isBank ? (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className={label}>Opening balance</label>
-                <input className={input} inputMode="decimal" value={form.opening_balance} onChange={set('opening_balance')} />
-              </div>
-              <div>
-                <label className={label}>Closing balance</label>
-                <input className={input} inputMode="decimal" value={form.closing_balance} onChange={set('closing_balance')} />
-              </div>
-            </div>
-          ) : (
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className={label}>Subtotal</label>
-                <input className={input} inputMode="decimal" value={form.subtotal} onChange={set('subtotal')} />
-              </div>
-              <div>
-                <label className={label}>Tax (VAT)</label>
-                <input className={input} inputMode="decimal" value={form.tax} onChange={set('tax')} />
-              </div>
-              <div>
-                <label className={label}>Total</label>
-                <input className={input} inputMode="decimal" value={form.total} onChange={set('total')} />
-              </div>
-            </div>
-          )}
-
-          <div>
-            <label className={label}>Notes (optional)</label>
-            <textarea className={input} rows={2} value={form.notes} onChange={set('notes')} />
-          </div>
-
-          <div className={'rounded-lg p-3 text-sm ' + (flags.length === 0 ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-900')}>
-            {flags.length === 0 ? (
-              'All checks passed.'
+          <div className="document-viewer-canvas">
+            {!url ? (
+              <div className="document-viewer-loading"><LoaderCircle size={20} />Loading document...</div>
+            ) : isPdf ? (
+              <iframe
+                src={`${url}#toolbar=0&view=FitH`}
+                title={doc.original_name}
+                style={{ width: `${zoom}%`, height: `${zoom}%`, minWidth: `${zoom}%`, minHeight: `${zoom}%` }}
+              />
             ) : (
-              <ul className="list-disc ml-5">
-                {flags.map((f, i) => <li key={i}>{f}</li>)}
-              </ul>
+              <img
+                src={url}
+                alt={doc.original_name}
+                style={{
+                  width: `${zoom}%`,
+                  transform: `rotate(${rotation}deg)`,
+                  maxWidth: zoom > 100 ? 'none' : '92%',
+                }}
+              />
             )}
           </div>
+        </section>
 
-          <div className="flex flex-wrap gap-3 pt-1">
-            <button
-              onClick={() => save('approved', true)}
-              disabled={saving || !canEdit}
-              className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm disabled:opacity-50"
-            >
-              {flags.length === 0 ? 'Approve and next' : 'Approve anyway and next'}
+        <aside className="extracted-panel">
+          <div className="extracted-panel-scroll">
+            {!canEdit && (
+              <div className="read-only-banner"><CircleAlert size={16} />You have read-only access. Fields and review actions are disabled.</div>
+            )}
+            {message && <div className="review-action-message success"><Check size={15} /><span>{message}</span></div>}
+            {error && <div className="review-action-message error"><CircleAlert size={15} /><span>{error}</span></div>}
+
+            <section className="ai-extraction-card">
+              <div className="ai-extraction-heading">
+                <div><span><Sparkles size={16} /></span><div><strong>AI extraction</strong><p>{aiStatus}</p></div></div>
+                <button type="button" onClick={readWithAi} disabled={reading || !canEdit || status === 'approved' || status === 'rejected'}>
+                  {reading ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
+                  {reading ? 'Reading...' : 'Read with AI'}
+                </button>
+              </div>
+              {doc.extracted_items?.source === 'ai' && (
+                <p className="confidence-copy">
+                  Confidence {doc.extracted_items.confidence != null ? `${Math.round(Number(doc.extracted_items.confidence) * 100)}%` : 'not available'}
+                  <span>AI results require human verification.</span>
+                </p>
+              )}
+            </section>
+
+            <section className="review-form-section">
+              <h2>Document information</h2>
+              <div className="review-form-grid">
+                <label>
+                  <span>Document type</span>
+                  <FilterMenu
+                    id="review-document-type"
+                    label="Document type"
+                    value={form.doc_type}
+                    options={DOCUMENT_TYPES}
+                    onChange={(value) => setValue('doc_type', value)}
+                    variant="field"
+                    disabled={!canEdit}
+                  />
+                </label>
+                <label>
+                  <span>Currency</span>
+                  <input value={form.currency} onChange={set('currency')} disabled={!canEdit} />
+                </label>
+                <label>
+                  <span>{isBank ? 'Bank' : 'Supplier'}</span>
+                  <input value={form.supplier} onChange={set('supplier')} disabled={!canEdit} />
+                </label>
+                <label>
+                  <span>{isBank ? 'Statement / account no.' : 'Document number'}</span>
+                  <input value={form.document_number} onChange={set('document_number')} disabled={!canEdit} />
+                </label>
+                <label className="full">
+                  <span>{isBank ? 'Statement date' : 'Document date'}</span>
+                  <DatePicker
+                    value={form.document_date}
+                    onChange={(value) => setValue('document_date', value)}
+                    disabled={!canEdit}
+                    label={isBank ? 'Choose statement date' : 'Choose document date'}
+                  />
+                </label>
+              </div>
+            </section>
+
+            <section className="review-form-section">
+              <h2>Financial information</h2>
+              {isBank ? (
+                <div className="review-form-grid">
+                  <label><span>Opening balance</span><input inputMode="decimal" value={form.opening_balance} onChange={set('opening_balance')} disabled={!canEdit} /></label>
+                  <label><span>Closing balance</span><input inputMode="decimal" value={form.closing_balance} onChange={set('closing_balance')} disabled={!canEdit} /></label>
+                </div>
+              ) : (
+                <div className="review-form-grid financial">
+                  <label><span>Subtotal</span><input inputMode="decimal" value={form.subtotal} onChange={set('subtotal')} disabled={!canEdit} /></label>
+                  <label><span>Tax (VAT)</span><input inputMode="decimal" value={form.tax} onChange={set('tax')} disabled={!canEdit} /></label>
+                  <label className="total-field"><span>Total</span><input inputMode="decimal" value={form.total} onChange={set('total')} disabled={!canEdit} /></label>
+                </div>
+              )}
+            </section>
+
+            <section className="review-form-section">
+              <h2>Internal notes</h2>
+              <textarea rows={3} value={form.notes} onChange={set('notes')} disabled={!canEdit} placeholder="Add a note for other reviewers" />
+            </section>
+
+            <section className={`validation-card ${flags.length ? 'warning' : 'success'}`}>
+              <div>{flags.length ? <CircleAlert size={16} /> : <Check size={16} />}<strong>{flags.length ? 'Review checks' : 'All checks passed'}</strong></div>
+              {flags.length > 0 && <ul>{flags.map((flag, index) => <li key={index}>{flag}</li>)}</ul>}
+            </section>
+          </div>
+
+          <div className="review-actions">
+            <button type="button" className="approve-action" onClick={() => save('approved', true)} disabled={saving || !canEdit}>
+              <Check size={16} />{saving ? 'Saving...' : flags.length ? 'Approve anyway and next' : 'Approve and next'}
             </button>
-            <button
-              onClick={() => save('needs_review', false)}
-              disabled={saving || !canEdit}
-              className="border rounded-lg px-4 py-2 text-sm bg-white disabled:opacity-50"
-            >
+            <button type="button" className="draft-action" onClick={() => save('needs_review', false)} disabled={saving || !canEdit}>
               Save draft
             </button>
-            <button
-              onClick={() => save('rejected', true)}
-              disabled={saving || !canEdit}
-              className="border border-red-300 text-red-700 rounded-lg px-4 py-2 text-sm bg-white disabled:opacity-50"
-            >
-              Reject
+            <button type="button" className="reject-action" onClick={() => save('rejected', true)} disabled={saving || !canEdit}>
+              <X size={16} />Reject
             </button>
-            <button onClick={goNext} disabled={saving} className="text-sm text-gray-600 px-2">
-              Skip
-            </button>
+            <button type="button" className="skip-action" onClick={goNext} disabled={saving}>Skip</button>
           </div>
-        </div>
+        </aside>
       </div>
     </main>
   )

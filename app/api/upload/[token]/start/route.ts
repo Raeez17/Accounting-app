@@ -47,8 +47,19 @@ export async function POST(req: Request, { params }: Ctx) {
       .eq('practice_id', link.practice_id)
       .maybeSingle()
     if (!item) return fail('Unknown checklist item.')
+    if (link.period_id && item.period_id !== link.period_id) return fail('This item is not part of the linked reporting period.')
     periodId = item.period_id
     checklistItemId = item.id
+  } else if (link.period_id) {
+    const { data: period } = await supabaseAdmin
+      .from('periods')
+      .select('id')
+      .eq('id', link.period_id)
+      .eq('client_id', link.client_id)
+      .eq('practice_id', link.practice_id)
+      .maybeSingle()
+    if (!period) return fail('The reporting period is no longer available.')
+    periodId = period.id
   } else {
     const { data: p } = await supabaseAdmin
       .from('periods')

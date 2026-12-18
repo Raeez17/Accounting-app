@@ -1,13 +1,16 @@
 'use client'
 import { useMemo, useState } from 'react'
 import Papa from 'papaparse'
+import { Upload } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
+import FilterMenu from '@/components/FilterMenu'
 import { toNum } from '@/lib/validate'
 import { DateFmt, Txn, explain, orderChronological, parseAmount, parseDate, summarise, withKeys } from '@/lib/bank'
 import { MAX_XLSX_BYTES, MAX_XLSX_ROWS, SheetData, readWorkbook } from '@/lib/xlsxRead'
 
 type Props = { practiceId: string; clientId: string; onDone: (message: string) => void }
 type Cols = { date: number; desc: number; amount: number; debit: number; credit: number; balance: number }
+type InvalidRow = { rowNumber: number; reason: string }
 
 const guess = (cells: string[]): Cols => {
   const find = (re: RegExp) => cells.findIndex((c) => re.test((c ?? '').trim()))
@@ -35,9 +38,13 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
   const [dateFmt, setDateFmt] = useState<DateFmt>('dmy')
   const [opening, setOpening] = useState('')
   const [closing, setClosing] = useState('')
+  const [accountLabel, setAccountLabel] = useState('')
   const [error, setError] = useState('')
   const [reading, setReading] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<'checking' | 'importing' | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const [potentialDuplicates, setPotentialDuplicates] = useState(0)
+  const [checkedSignature, setCheckedSignature] = useState('')
 
   const truncated = kind === 'xlsx' && !!sheets[sheetIdx]?.truncated
 
@@ -65,11 +72,10 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
     setFileName('')
     setOpening('')
     setClosing('')
+    setAccountLabel('')
   }
 
-  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    e.target.value = ''
+  async function readFile(file: File | undefined) {
     if (!file) return
     setError('')
     reset()
@@ -128,6 +134,18 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
     setError('Please choose a .csv or .xlsx file.')
   }
 
+  function onFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    void readFile(file)
+  }
+
+  function onDrop(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault()
+    setDragging(false)
+    void readFile(e.dataTransfer.files?.[0])
+  }
+
   function changeSheet(i: number) {
     setSheetIdx(i)
     setOpening('')
@@ -137,8 +155,9 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
 
   const parsed = useMemo(() => {
     const out: Txn[] = []
-    let skipped = 0
-    for (const r of rows.slice(headerRow)) {
+    const invalidRows: InvalidRow[] = []
+    const warningRows: InvalidRow[] = []
+    for (const [offset, r] of rows.slice(headerRow).entries()) {
       if (r.every((c) => !String(c ?? '').trim())) continue
       const date = cols.date >= 0 ? parseDate(r[cols.date], dateFmt) : null
       let amount: number | null = null
@@ -152,17 +171,29 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
         }
       }
       if (!date || amount === null) {
-        skipped++
+        const reasons: string[] = []
+        if (!date) reasons.push(cols.date < 0 ? 'No date column is mapped' : 'Missing or invalid date')
+        if (amount === null) reasons.push(mode === 'single' ? 'Missing or invalid amount' : 'Missing or invalid debit/credit')
+        invalidRows.push({ rowNumber: headerRow + offset + 1, reason: reasons.join(' · ') })
         continue
+      }
+      const description = (cols.desc >= 0 ? String(r[cols.desc] ?? '') : '').trim().slice(0, 300)
+      const rawBalance = cols.balance >= 0 ? String(r[cols.balance] ?? '').trim() : ''
+      const balance = cols.balance >= 0 ? parseAmount(rawBalance) : null
+      if (!description && cols.desc >= 0) {
+        warningRows.push({ rowNumber: headerRow + offset + 1, reason: 'Missing description; transaction can still be imported' })
+      }
+      if (rawBalance && balance === null) {
+        warningRows.push({ rowNumber: headerRow + offset + 1, reason: 'Invalid running balance; transaction will be imported without a balance' })
       }
       out.push({
         txn_date: date,
-        description: (cols.desc >= 0 ? String(r[cols.desc] ?? '') : '').trim().slice(0, 300),
+        description,
         amount,
-        balance: cols.balance >= 0 ? parseAmount(r[cols.balance]) : null,
+        balance,
       })
     }
-    return { out, skipped }
+    return { out, invalidRows, warningRows, skipped: invalidRows.length }
   }, [rows, headerRow, cols, mode, dateFmt])
 
   const ordered = useMemo(() => orderChronological(parsed.out), [parsed])
@@ -170,10 +201,34 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
     () => summarise(ordered, toNum(opening), toNum(closing)),
     [ordered, opening, closing]
   )
+  const balancesValid =
+    (!opening.trim() || toNum(opening) !== null) &&
+    (!closing.trim() || toNum(closing) !== null)
   const moneyIn = Math.round(ordered.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0) * 100) / 100
   const moneyOut = Math.round(ordered.filter((t) => t.amount < 0).reduce((s, t) => s + t.amount, 0) * 100) / 100
+  const previewSignature = JSON.stringify(withKeys(ordered).map((transaction) => transaction.dedupe_key))
+
+  async function findPotentialDuplicates() {
+    const keyed = withKeys(ordered)
+    const existing = new Set<string>()
+    for (let offset = 0; offset < keyed.length; offset += 500) {
+      const batch = keyed.slice(offset, offset + 500)
+      const result = await supabase
+        .from('bank_transactions')
+        .select('dedupe_key')
+        .eq('client_id', clientId)
+        .in('dedupe_key', batch.map((transaction) => transaction.dedupe_key))
+      if (result.error) throw new Error('Could not check for existing transactions: ' + result.error.message)
+      for (const row of result.data ?? []) existing.add(row.dedupe_key)
+    }
+    return existing.size
+  }
 
   async function doImport() {
+    if (!balancesValid) {
+      setError('Opening and closing balances must be valid numbers or left blank.')
+      return
+    }
     if (truncated) {
       setError('This sheet is too long to import safely. Split it by month, or use a shorter export.')
       return
@@ -183,96 +238,129 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
       return
     }
     setError('')
-    setBusy(true)
+    if (checkedSignature !== previewSignature) {
+      setBusy('checking')
+      try {
+        setPotentialDuplicates(await findPotentialDuplicates())
+        setCheckedSignature(previewSignature)
+      } catch (duplicateError) {
+        setError(duplicateError instanceof Error ? duplicateError.message : 'Could not check for existing transactions.')
+      } finally {
+        setBusy(null)
+      }
+      return
+    }
+    setBusy('importing')
 
     const dates = ordered.map((t) => t.txn_date).sort()
     const label =
       kind === 'xlsx' ? `${fileName} (${sheets[sheetIdx]?.name ?? ''})`.slice(0, 150) : fileName
-    const { data: u } = await supabase.auth.getUser()
-    const imp = await supabase
-      .from('bank_imports')
-      .insert({
-        practice_id: practiceId,
-        client_id: clientId,
-        source: kind,
-        file_name: label,
-        statement_start: dates[0],
-        statement_end: dates[dates.length - 1],
-        opening_balance: summary.opening,
-        closing_balance: summary.closing,
-        row_count: 0,
-        reconciles: summary.reconciles,
-        note: explain(summary),
-        created_by: u.user?.id ?? null,
-      })
-      .select('id')
-      .single()
-    if (imp.error || !imp.data) {
-      setBusy(false)
-      setError(imp.error?.message ?? 'Could not start the import.')
-      return
-    }
-
-    const keyed = withKeys(ordered)
-    let inserted = 0
-    for (let i = 0; i < keyed.length; i += 500) {
-      const batch = keyed.slice(i, i + 500).map((t) => ({
-        practice_id: practiceId,
-        client_id: clientId,
-        import_id: imp.data.id,
-        ...t,
-      }))
-      const r = await supabase
-        .from('bank_transactions')
-        .upsert(batch, { onConflict: 'client_id,dedupe_key', ignoreDuplicates: true })
+    try {
+      const { data: u, error: userError } = await supabase.auth.getUser()
+      if (userError) throw new Error('Could not verify your account: ' + userError.message)
+      const imp = await supabase
+        .from('bank_imports')
+        .insert({
+          practice_id: practiceId,
+          client_id: clientId,
+          source: kind,
+          file_name: label,
+          account_label: accountLabel.trim() || null,
+          statement_start: dates[0],
+          statement_end: dates[dates.length - 1],
+          opening_balance: summary.opening,
+          closing_balance: summary.closing,
+          row_count: 0,
+          reconciles: summary.reconciles,
+          note: explain(summary),
+          created_by: u.user?.id ?? null,
+        })
         .select('id')
-      if (r.error) {
-        await supabase.from('bank_imports').delete().eq('id', imp.data.id)
-        setBusy(false)
-        setError('Import failed: ' + r.error.message)
-        return
+        .single()
+      if (imp.error || !imp.data) throw new Error(imp.error?.message ?? 'Could not start the import.')
+
+      const keyed = withKeys(ordered)
+      let inserted = 0
+      for (let i = 0; i < keyed.length; i += 500) {
+        const batch = keyed.slice(i, i + 500).map((t) => ({
+          practice_id: practiceId,
+          client_id: clientId,
+          import_id: imp.data.id,
+          ...t,
+        }))
+        const result = await supabase
+          .from('bank_transactions')
+          .upsert(batch, { onConflict: 'client_id,dedupe_key', ignoreDuplicates: true })
+          .select('id')
+        if (result.error) {
+          const cleanup = await supabase.from('bank_imports').delete().eq('id', imp.data.id)
+          if (cleanup.error) console.error('CSV import cleanup failed:', cleanup.error.message)
+          throw new Error('Import failed: ' + result.error.message)
+        }
+        inserted += result.data?.length ?? 0
       }
-      inserted += r.data?.length ?? 0
-    }
 
-    if (inserted === 0) {
-      await supabase.from('bank_imports').delete().eq('id', imp.data.id)
-      setBusy(false)
-      setError('Every row in this file was already imported for this client.')
-      return
-    }
-    await supabase.from('bank_imports').update({ row_count: inserted }).eq('id', imp.data.id)
+      if (inserted === 0) {
+        const cleanup = await supabase.from('bank_imports').delete().eq('id', imp.data.id)
+        if (cleanup.error) console.error('CSV import cleanup failed:', cleanup.error.message)
+        throw new Error('Every row in this file was already imported for this client.')
+      }
+      const update = await supabase
+        .from('bank_imports')
+        .update({ row_count: inserted })
+        .eq('id', imp.data.id)
+        .select('id')
+        .single()
+      if (update.error || !update.data) {
+        const cleanup = await supabase.from('bank_imports').delete().eq('id', imp.data.id)
+        if (cleanup.error) console.error('CSV import cleanup failed:', cleanup.error.message)
+        throw new Error('Transactions were saved, but the import summary could not be updated: ' + (update.error?.message ?? 'No import row was returned.'))
+      }
 
-    setBusy(false)
-    const dup = keyed.length - inserted
-    reset()
-    onDone(
-      `Imported ${inserted} transactions.` +
-        (dup > 0 ? ` ${dup} were already on file and skipped.` : '') +
-        (summary.reconciles === false ? ' The statement does not add up. See the warning on the import.' : '')
-    )
+      const dup = keyed.length - inserted
+      reset()
+      onDone(
+        `Imported ${inserted} transactions.` +
+          (dup > 0 ? ` ${dup} were already on file and skipped.` : '') +
+          (summary.reconciles === false ? ' The statement does not add up. See the warning on the import.' : '')
+      )
+    } catch (importError) {
+      setError(importError instanceof Error ? importError.message : 'The CSV import failed.')
+    } finally {
+      setBusy(null)
+    }
   }
 
   const header = rows[headerRow - 1] ?? []
+  const statementPeriod = ordered.length
+    ? `${ordered[0].txn_date} — ${ordered[ordered.length - 1].txn_date}`
+    : 'Could not identify'
   const pick = (k: keyof Cols) => (
-    <select
-      className="border rounded-lg p-2 bg-white text-sm w-full"
-      value={cols[k]}
-      onChange={(e) => setCols({ ...cols, [k]: Number(e.target.value) })}
-    >
-      <option value={-1}>(none)</option>
-      {header.map((h, i) => (
-        <option key={i} value={i}>{`${i + 1}: ${h.slice(0, 30)}`}</option>
-      ))}
-    </select>
+    <FilterMenu
+      id={`csv-column-${k}`}
+      label={`${k} column`}
+      variant="field"
+      value={String(cols[k])}
+      options={[
+        { value: '-1', label: '(none)' },
+        ...header.map((heading, index) => ({ value: String(index), label: `${index + 1}: ${heading.slice(0, 30)}` })),
+      ]}
+      onChange={(value) => setCols({ ...cols, [k]: Number(value) })}
+    />
   )
   const label = 'text-xs text-gray-500 block mb-1'
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
+      <div
+        className={'bank-csv-dropzone' + (dragging ? ' dragging' : '')}
+        onDragOver={(event) => { event.preventDefault(); setDragging(true) }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={onDrop}
+      >
         <label className="inline-block cursor-pointer border rounded-lg px-4 py-2 text-sm bg-white hover:bg-gray-50">
-          Choose CSV or Excel file
+          <Upload size={15} />
+          <span>Browse CSV or Excel file</span>
           <input
             type="file"
             accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -280,8 +368,10 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
             className="hidden"
           />
         </label>
-        {reading && <span className="text-sm text-gray-500">Reading the Excel file...</span>}
-        {fileName && <span className="text-sm text-gray-500">{fileName}</span>}
+        <div>
+          <strong>{fileName || 'Drop your statement file here'}</strong>
+          <small>{reading ? 'Reading the Excel workbook…' : 'CSV or .xlsx · Excel files up to 5 MB'}</small>
+        </div>
       </div>
       {error && <p className="text-red-600 text-sm">{error}</p>}
 
@@ -292,15 +382,14 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
               {sheets.length > 1 && (
                 <div>
                   <label className={label}>Sheet</label>
-                  <select
-                    className="border rounded-lg p-2 bg-white text-sm w-full"
-                    value={sheetIdx}
-                    onChange={(e) => changeSheet(Number(e.target.value))}
-                  >
-                    {sheets.map((s, i) => (
-                      <option key={i} value={i}>{s.name}</option>
-                    ))}
-                  </select>
+                  <FilterMenu
+                    id="csv-sheet"
+                    label="Workbook sheet"
+                    variant="field"
+                    value={String(sheetIdx)}
+                    options={sheets.map((sheet, index) => ({ value: String(index), label: sheet.name }))}
+                    onChange={(value) => changeSheet(Number(value))}
+                  />
                 </div>
               )}
               <p className="sm:col-span-3 text-xs text-gray-500 self-end">
@@ -334,25 +423,31 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
             </div>
             <div>
               <label className={label}>Dates stored as text are written as</label>
-              <select
-                className="border rounded-lg p-2 bg-white text-sm w-full"
+              <FilterMenu
+                id="csv-date-format"
+                label="Date format"
+                variant="field"
                 value={dateFmt}
-                onChange={(e) => setDateFmt(e.target.value as DateFmt)}
-              >
-                <option value="dmy">Day/Month/Year</option>
-                <option value="mdy">Month/Day/Year</option>
-              </select>
+                options={[
+                  { value: 'dmy', label: 'Day/Month/Year' },
+                  { value: 'mdy', label: 'Month/Day/Year' },
+                ]}
+                onChange={(value) => setDateFmt(value as DateFmt)}
+              />
             </div>
             <div>
               <label className={label}>Amounts are in</label>
-              <select
-                className="border rounded-lg p-2 bg-white text-sm w-full"
+              <FilterMenu
+                id="csv-amount-format"
+                label="Amount format"
+                variant="field"
                 value={mode}
-                onChange={(e) => setMode(e.target.value as 'single' | 'split')}
-              >
-                <option value="single">One column (negative = money out)</option>
-                <option value="split">Separate debit and credit columns</option>
-              </select>
+                options={[
+                  { value: 'single', label: 'One column (negative = money out)' },
+                  { value: 'split', label: 'Separate debit and credit columns' },
+                ]}
+                onChange={(value) => setMode(value as 'single' | 'split')}
+              />
             </div>
           </div>
 
@@ -372,6 +467,15 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
 
           <div className="grid sm:grid-cols-4 gap-3">
             <div>
+              <label className={label}>Account label (optional)</label>
+              <input
+                className="border rounded-lg p-2 bg-white text-sm w-full"
+                value={accountLabel}
+                onChange={(e) => setAccountLabel(e.target.value)}
+                placeholder="e.g. Main business account"
+              />
+            </div>
+            <div>
               <label className={label}>Opening balance (optional)</label>
               <input className="border rounded-lg p-2 bg-white text-sm w-full" inputMode="decimal" value={opening} onChange={(e) => setOpening(e.target.value)} />
             </div>
@@ -381,24 +485,53 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
             </div>
           </div>
 
-          <div className="bg-gray-50 rounded-lg p-4 text-sm space-y-1">
+          <div className="bank-csv-summary">
             <p>
-              <span className="font-medium">{ordered.length}</span> transactions found,{' '}
-              {parsed.skipped} rows skipped (headings, totals, or unreadable rows).
+              <span>{ordered.length}</span> valid transactions found ·{' '}
+              <span>{ordered.length + parsed.skipped}</span> total rows detected ·{' '}
+              <span>{parsed.skipped}</span> invalid row(s) will not be imported.
             </p>
-            <p>Money in {moneyIn.toFixed(2)} · Money out {Math.abs(moneyOut).toFixed(2)} · Net {summary.sum.toFixed(2)}</p>
+            <p>Money in {moneyIn.toFixed(2)} · Money out {Math.abs(moneyOut).toFixed(2)} · Net movement {summary.sum.toFixed(2)}</p>
+            <p>Statement period {statementPeriod}</p>
+            <p>
+              Potential duplicates{' '}
+              {checkedSignature === previewSignature ? potentialDuplicates : 'not checked yet'}
+            </p>
             <p>
               Opening {summary.opening !== null ? summary.opening.toFixed(2) : 'unknown'} · Closing{' '}
               {summary.closing !== null ? summary.closing.toFixed(2) : 'unknown'}
             </p>
+            {!balancesValid && <p className="bank-csv-balance-error">Opening and closing balances must be valid numbers or left blank.</p>}
             <p
-              className={
-                summary.reconciles === true ? 'text-green-700' : summary.reconciles === false ? 'text-red-700' : 'text-gray-500'
-              }
+              className={`bank-csv-reconciliation ${
+                summary.reconciles === true ? 'balanced' : summary.reconciles === false ? 'discrepancy' : 'unverified'
+              }`}
             >
               {summary.reconciles === true ? 'The statement adds up.' : explain(summary)}
             </p>
           </div>
+          {parsed.invalidRows.length > 0 && (
+            <details className="bank-csv-invalid">
+              <summary>Review {parsed.invalidRows.length} row(s) that will be excluded</summary>
+              <ul>
+                {parsed.invalidRows.slice(0, 20).map((row) => (
+                  <li key={`${row.rowNumber}-${row.reason}`}><strong>Row {row.rowNumber}</strong><span>{row.reason}</span></li>
+                ))}
+              </ul>
+              {parsed.invalidRows.length > 20 && <small>Showing the first 20 invalid rows.</small>}
+            </details>
+          )}
+          {parsed.warningRows.length > 0 && (
+            <details className="bank-csv-warning">
+              <summary>Review {parsed.warningRows.length} optional field warning(s); these rows remain included</summary>
+              <ul>
+                {parsed.warningRows.slice(0, 20).map((row, index) => (
+                  <li key={`${row.rowNumber}-${index}`}><strong>Row {row.rowNumber}</strong><span>{row.reason}</span></li>
+                ))}
+              </ul>
+              {parsed.warningRows.length > 20 && <small>Showing the first 20 warnings.</small>}
+            </details>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -421,10 +554,10 @@ export default function CsvImport({ practiceId, clientId, onDone }: Props) {
 
           <button
             onClick={doImport}
-            disabled={busy || ordered.length === 0 || truncated}
+            disabled={busy !== null || ordered.length === 0 || truncated || !balancesValid}
             className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm disabled:opacity-50"
           >
-            {busy ? 'Importing...' : `Import ${ordered.length} transactions`}
+            {busy === 'checking' ? 'Checking for duplicates…' : busy === 'importing' ? 'Importing…' : checkedSignature === previewSignature ? `Import ${ordered.length} transactions` : 'Check duplicates'}
           </button>
         </div>
       )}

@@ -1,5 +1,5 @@
 'use client'
-import { useState } from 'react'
+import { FormEvent, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 
@@ -11,7 +11,8 @@ export default function LoginPage() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
-  async function handleSubmit() {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
     setError('')
     setLoading(true)
     const { data, error } =
@@ -31,42 +32,59 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-gray-50 p-6">
-      <div className="w-full max-w-sm bg-white rounded-xl shadow p-8 space-y-4">
-        <h1 className="text-2xl font-semibold">
-          {mode === 'login' ? 'Log in' : 'Create your account'}
-        </h1>
-        <input
-          className="w-full border rounded-lg p-2"
-          type="email"
-          placeholder="Email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-        />
-        <input
-          className="w-full border rounded-lg p-2"
-          type="password"
-          placeholder="Password (min 6 characters)"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-        {error && <p className="text-red-600 text-sm">{error}</p>}
-        <button
-          onClick={handleSubmit}
-          disabled={loading}
-          className="w-full bg-blue-600 text-white rounded-lg p-2 disabled:opacity-50"
-        >
-          {loading ? 'Please wait...' : mode === 'login' ? 'Log in' : 'Sign up'}
-        </button>
-        <button
-          onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}
-          className="w-full text-sm text-blue-600"
-        >
-          {mode === 'login'
-            ? "No account? Sign up"
-            : 'Already have an account? Log in'}
-        </button>
-      </div>
+    <main className="auth-page">
+      <section className="auth-card" aria-labelledby="auth-title">
+        <div className="auth-brand">
+          <span className="auth-brand-mark" aria-hidden="true">R</span>
+          <span>Raeez Bookkeeping</span>
+        </div>
+        <div className="auth-heading">
+          <p>YOUR PRACTICE WORKSPACE</p>
+          <h1 id="auth-title">{mode === 'login' ? 'Log in' : 'Create your account'}</h1>
+          <span>{mode === 'login' ? 'Sign in to continue to your bookkeeping workspace.' : 'Set up your account to get started.'}</span>
+        </div>
+        <form className="auth-form" onSubmit={handleSubmit}>
+          <label className="auth-field">
+            <span>Email address</span>
+            <input
+              type="email"
+              autoComplete="email"
+              required
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="you@practice.co.za"
+            />
+          </label>
+          <label className="auth-field">
+            <span>Password</span>
+            <input
+              type="password"
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              minLength={mode === 'signup' ? 6 : undefined}
+              required
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter your password'}
+            />
+          </label>
+          {error && <p className="auth-feedback error" role="alert">{error}</p>}
+          <button type="submit" disabled={loading} className="auth-primary-button">
+            {loading ? 'Please wait…' : mode === 'login' ? 'Log in' : 'Create account'}
+          </button>
+        </form>
+        <div className="auth-switch">
+          <span>{mode === 'login' ? 'New to Raeez?' : 'Already have an account?'}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setError('')
+              setMode(mode === 'login' ? 'signup' : 'login')
+            }}
+          >
+            {mode === 'login' ? 'Create an account' : 'Log in'}
+          </button>
+        </div>
+      </section>
     </main>
   )
 }

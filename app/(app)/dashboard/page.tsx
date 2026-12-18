@@ -1,459 +1,366 @@
 'use client'
+
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
+import {
+  ArrowRight,
+  CheckCircle2,
+  CircleAlert,
+  FileCheck2,
+  FileClock,
+  FileText,
+  Landmark,
+  RefreshCcw,
+  Sparkles,
+  Upload,
+  XCircle,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { usePractice } from '@/lib/usePractice'
 
-type Status = 'overdue' | 'not_started' | 'in_progress' | 'complete' | 'no_checklist'
-
-type ClientRow = {
+type DocumentRow = {
   id: string
-  name: string
-  paused: boolean
-  total: number
-  received: number
-  status: Status
-  daysOver: number
-  due: string | null
+  original_name: string
+  uploaded_at: string
+  mime_type: string | null
+  clients: { name: string } | null
+  checklist_items: { label: string; doc_type: string } | null
+  extracted_items: { status: string; confidence: number | null } | null
 }
 
-type Stats = {
-  backlog: number
-  oldestWaiting: number
-  anomaliesOpen: number
-  anomaliesHigh: number
-  alertsOpen: number
-  toCheck: number
-  docsThisMonth: number
-  remindersSent: number
-  remindersPreview: number
-  aiApproved: number
+type ActivityRow = {
+  id: string
+  action: string
+  entity: string
+  entity_id: string
+  created_at: string
 }
 
-const LABEL: Record<Status, string> = {
-  overdue: 'Overdue',
-  not_started: 'Not started',
-  in_progress: 'In progress',
-  complete: 'Complete',
-  no_checklist: 'No checklist',
+type KPIProps = {
+  label: string
+  value: string
+  description: string
+  icon: LucideIcon
+  tone?: 'purple' | 'green' | 'amber'
+  href?: string
 }
-const BADGE: Record<Status, string> = {
-  overdue: 'bg-red-100 text-red-800',
-  not_started: 'bg-gray-100 text-gray-700',
-  in_progress: 'bg-amber-100 text-amber-800',
-  complete: 'bg-green-100 text-green-800',
-  no_checklist: 'bg-gray-100 text-gray-500',
-}
-const RANK: Record<Status, number> = { overdue: 0, not_started: 1, in_progress: 2, complete: 3, no_checklist: 4 }
 
-const dayDiff = (a: string, b: string) =>
-  Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000)
+const one = <T,>(value: T | T[] | null): T | null =>
+  Array.isArray(value) ? value[0] ?? null : value ?? null
 
-async function fetchAll<R>(make: (from: number, to: number) => any): Promise<R[]> {
-  const out: R[] = []
+async function fetchAll<T>(make: (from: number, to: number) => any): Promise<T[]> {
+  const out: T[] = []
   for (let from = 0; ; from += 1000) {
     const { data, error } = await make(from, from + 999)
     if (error) throw new Error(error.message)
-    out.push(...((data as R[]) ?? []))
+    out.push(...((data as T[]) ?? []))
     if (!data || data.length < 1000) break
   }
   return out
 }
 
-async function count(q: any): Promise<number> {
-  const { count, error } = await q
-  if (error) throw new Error(error.message)
-  return count ?? 0
+function KpiCard({ label, value, description, icon: Icon, tone = 'purple', href }: KPIProps) {
+  const content = (
+    <>
+      <div className="kpi-top">
+        <span className={`kpi-icon ${tone}`}><Icon size={18} strokeWidth={1.8} /></span>
+        {href && <ArrowRight className="kpi-arrow" size={16} />}
+      </div>
+      <p className="kpi-label">{label}</p>
+      <p className="kpi-value">{value}</p>
+      <p className="kpi-description">{description}</p>
+    </>
+  )
+  return href ? <Link href={href} className="kpi-card">{content}</Link> : <div className="kpi-card">{content}</div>
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const normal = status.toLowerCase()
+  const label =
+    normal === 'approved' ? 'Processed' :
+    normal === 'needs_review' || normal === 'ready' ? 'Needs review' :
+    normal === 'failed' ? 'Failed' :
+    normal === 'new' ? 'Processing' : 'Not processed'
+  const tone =
+    normal === 'approved' ? 'success' :
+    normal === 'failed' ? 'error' :
+    normal === 'needs_review' || normal === 'ready' ? 'warning' : 'processing'
+  return <span className={`status-badge ${tone}`}><span />{label}</span>
 }
 
 export default function DashboardPage() {
   const practice = usePractice()
   const [today, setToday] = useState('')
-  const [rows, setRows] = useState<ClientRow[]>([])
-  const [stats, setStats] = useState<Stats | null>(null)
-  const [minRem, setMinRem] = useState('5')
-  const [minDoc, setMinDoc] = useState('3')
-  const [filter, setFilter] = useState<'all' | Status>('all')
+  const [currentHour, setCurrentHour] = useState<number | null>(null)
+  const [documents, setDocuments] = useState<DocumentRow[]>([])
+  const [transactions, setTransactions] = useState(0)
+  const [activity, setActivity] = useState<ActivityRow[]>([])
+  const [anomaliesOpen, setAnomaliesOpen] = useState(0)
+  const [anomaliesHigh, setAnomaliesHigh] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [message, setMessage] = useState('')
+  const [documentType, setDocumentType] = useState('all')
+  const [clientFilter, setClientFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState('all')
 
   useEffect(() => {
     setToday(new Date().toISOString().slice(0, 10))
+    const updateHour = () => setCurrentHour(new Date().getHours())
+    const timeout = window.setTimeout(updateHour, 0)
+    const interval = window.setInterval(updateHour, 60_000)
+    return () => {
+      window.clearTimeout(timeout)
+      window.clearInterval(interval)
+    }
   }, [])
 
-  const load = useCallback(async (day: string) => {
-    setError('')
+  const load = useCallback(async () => {
     setLoading(true)
+    setError('')
     try {
-      const monthStart = day.slice(0, 7) + '-01'
-
-      const clients = await fetchAll<any>((f, t) =>
-        supabase
-          .from('clients')
-          .select('id, name, chasing_paused, periods(status, end_date, due_date, checklist_items(status))')
-          .eq('active', true)
-          .order('name')
-          .order('id')
-          .range(f, t)
-      )
-
-      const list: ClientRow[] = clients.map((c) => {
-        const periods = (c.periods ?? []).filter((p: any) => p.status === 'open')
-        let total = 0
-        let received = 0
-        let daysOver = 0
-        let due: string | null = null
-        for (const p of periods) {
-          const items = (p.checklist_items ?? []).filter((i: any) => i.status !== 'not_applicable')
-          const pending = items.filter((i: any) => i.status === 'pending').length
-          total += items.length
-          received += items.length - pending
-          if (pending > 0) {
-            const d: string | null = p.due_date ?? p.end_date ?? null
-            if (d && (!due || d < due)) due = d
-            const over = d ? dayDiff(d, day) : 0
-            if (over > daysOver) daysOver = over
-          }
-        }
-        let status: Status
-        if (total === 0) status = 'no_checklist'
-        else if (received === total) status = 'complete'
-        else if (daysOver > 0) status = 'overdue'
-        else if (received === 0) status = 'not_started'
-        else status = 'in_progress'
-        return { id: c.id, name: c.name, paused: c.chasing_paused, total, received, status, daysOver, due }
-      })
-      setRows(list)
-
-      const docs = await fetchAll<any>((f, t) =>
+      const docs = await fetchAll<any>((from, to) =>
         supabase
           .from('documents')
-          .select('id, uploaded_at, extracted_items(status)')
-          .order('id')
-          .range(f, t)
+          .select('id, original_name, uploaded_at, mime_type, clients(name), checklist_items(label, doc_type), extracted_items(status, confidence)')
+          .order('uploaded_at', { ascending: false })
+          .range(from, to)
       )
-      const waiting = docs.filter((d) => {
-        const x = Array.isArray(d.extracted_items) ? d.extracted_items[0] : d.extracted_items
-        return !x || ['needs_review', 'ready', 'failed'].includes(x.status)
-      })
-      const oldest = waiting.reduce<string | null>(
-        (m, d) => (!m || d.uploaded_at < m ? d.uploaded_at : m),
-        null
-      )
+      setDocuments(docs.map((d) => ({
+        ...d,
+        clients: one(d.clients),
+        checklist_items: one(d.checklist_items),
+        extracted_items: one(d.extracted_items),
+      })))
 
-      const head = { count: 'exact' as const, head: true }
-      const [anomaliesOpen, anomaliesHigh, alertsOpen, toCheck, docsThisMonth, remindersSent, remindersPreview, aiApproved] =
-        await Promise.all([
-          count(supabase.from('anomalies').select('id', head).eq('status', 'open')),
-          count(supabase.from('anomalies').select('id', head).eq('status', 'open').eq('severity', 'high')),
-          count(supabase.from('alerts').select('id', head).eq('resolved', false)),
-          count(supabase.from('txn_matches').select('transaction_id', head).eq('state', 'probable')),
-          count(supabase.from('documents').select('id', head).gte('uploaded_at', monthStart)),
-          count(
-            supabase
-              .from('messages')
-              .select('id', head)
-              .eq('status', 'sent')
-              .in('kind', ['manual', 'first', 'second'])
-              .gte('created_at', monthStart)
-          ),
-          count(
-            supabase
-              .from('messages')
-              .select('id', head)
-              .eq('status', 'preview')
-              .in('kind', ['manual', 'first', 'second'])
-              .gte('created_at', monthStart)
-          ),
-          count(
-            supabase
-              .from('extracted_items')
-              .select('id', head)
-              .eq('source', 'ai')
-              .eq('status', 'approved')
-              .gte('reviewed_at', monthStart)
-          ),
-        ])
-
-      setStats({
-        backlog: waiting.length,
-        oldestWaiting: oldest ? Math.max(0, dayDiff(oldest.slice(0, 10), day)) : 0,
-        anomaliesOpen,
-        anomaliesHigh,
-        alertsOpen,
-        toCheck,
-        docsThisMonth,
-        remindersSent,
-        remindersPreview,
-        aiApproved,
-      })
-
-      const s = await supabase
-        .from('reminder_settings')
-        .select('minutes_per_reminder, minutes_per_document')
-        .maybeSingle()
-      if (s.data) {
-        setMinRem(String(s.data.minutes_per_reminder))
-        setMinDoc(String(s.data.minutes_per_document))
-      }
-    } catch (e: any) {
-      setError(e.message ?? 'Could not load the dashboard.')
+      const [tx, anomalies, high, audit] = await Promise.all([
+        supabase.from('bank_transactions').select('id', { count: 'exact', head: true }),
+        supabase.from('anomalies').select('id', { count: 'exact', head: true }).eq('status', 'open'),
+        supabase.from('anomalies').select('id', { count: 'exact', head: true }).eq('status', 'open').eq('severity', 'high'),
+        supabase
+          .from('audit_log')
+          .select('id, action, entity, entity_id, created_at')
+          .order('created_at', { ascending: false })
+          .limit(8),
+      ])
+      if (tx.error) throw new Error(tx.error.message)
+      setTransactions(tx.count ?? 0)
+      setAnomaliesOpen(anomalies.count ?? 0)
+      setAnomaliesHigh(high.count ?? 0)
+      setActivity((audit.data as ActivityRow[]) ?? [])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load dashboard data.')
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }, [])
 
   useEffect(() => {
-    if (practice && today) load(today)
-  }, [practice, today, load])
+    if (practice) load()
+  }, [practice, load])
 
-  async function saveAssumptions() {
-    if (!practice) return
-    setError('')
-    setMessage('')
-    const r = Math.round(Number(minRem))
-    const d = Math.round(Number(minDoc))
-    if (![r, d].every((n) => Number.isFinite(n) && n >= 0 && n <= 240)) {
-      setError('Minutes must be between 0 and 240.')
-      return
-    }
-    const { error } = await supabase.from('reminder_settings').upsert(
-      {
-        practice_id: practice.id,
-        minutes_per_reminder: r,
-        minutes_per_document: d,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'practice_id' }
-    )
-    if (error) setError(error.message)
-    else setMessage('Saved.')
-  }
+  const statusOf = (doc: DocumentRow) => doc.extracted_items?.status ?? 'not_processed'
+  const processed = documents.filter((d) => statusOf(d) === 'approved').length
+  const awaiting = documents.filter((d) => ['needs_review', 'ready', 'new', 'not_processed'].includes(statusOf(d))).length
+  const failed = documents.filter((d) => statusOf(d) === 'failed').length
+  const confidences = documents
+    .map((d) => d.extracted_items?.confidence)
+    .filter((value): value is number => typeof value === 'number')
+  const accuracy = confidences.length
+    ? Math.round((confidences.reduce((sum, value) => sum + value, 0) / confidences.length) * 100)
+    : null
 
-  const summary = useMemo(() => {
-    const c: Record<Status, number> = { overdue: 0, not_started: 0, in_progress: 0, complete: 0, no_checklist: 0 }
-    let items = 0
-    let got = 0
-    for (const r of rows) {
-      c[r.status]++
-      items += r.total
-      got += r.received
-    }
-    const withList = rows.length - c.no_checklist
-    return {
-      c,
-      withList,
-      completePct: withList ? Math.round((c.complete / withList) * 100) : null,
-      itemsPct: items ? Math.round((got / items) * 100) : null,
-      items,
-      got,
-    }
-  }, [rows])
-
-  const shown = useMemo(
-    () =>
-      rows
-        .filter((r) => filter === 'all' || r.status === filter)
-        .sort((a, b) => RANK[a.status] - RANK[b.status] || b.daysOver - a.daysOver || a.name.localeCompare(b.name)),
-    [rows, filter]
+  const clients = useMemo(
+    () => Array.from(new Set(documents.map((d) => d.clients?.name).filter((name): name is string => Boolean(name)))).sort(),
+    [documents]
   )
+  const documentTypes = useMemo(
+    () => Array.from(new Set(documents.map((d) => d.checklist_items?.doc_type).filter((value): value is string => Boolean(value)))).sort(),
+    [documents]
+  )
+
+  const filteredDocuments = useMemo(() => documents.filter((doc) => {
+    if (documentType !== 'all' && doc.checklist_items?.doc_type !== documentType) return false
+    if (clientFilter !== 'all' && doc.clients?.name !== clientFilter) return false
+    if (statusFilter !== 'all') {
+      const status = statusOf(doc)
+      if (statusFilter === 'processed' && status !== 'approved') return false
+      if (statusFilter === 'review' && !['needs_review', 'ready', 'new', 'not_processed'].includes(status)) return false
+      if (statusFilter === 'failed' && status !== 'failed') return false
+    }
+    return true
+  }).slice(0, 8), [documents, documentType, clientFilter, statusFilter])
+
+  const monthly = useMemo(() => {
+    const months: { key: string; label: string; total: number; processed: number }[] = []
+    if (!today) return months
+    for (let i = 5; i >= 0; i--) {
+      const date = new Date(today + 'T12:00:00')
+      date.setMonth(date.getMonth() - i)
+      const key = date.toISOString().slice(0, 7)
+      const source = documents.filter((doc) => doc.uploaded_at?.slice(0, 7) === key)
+      months.push({
+        key,
+        label: date.toLocaleDateString(undefined, { month: 'short' }),
+        total: source.length,
+        processed: source.filter((doc) => statusOf(doc) === 'approved').length,
+      })
+    }
+    return months
+  }, [documents, today])
+
+  const maxVolume = Math.max(1, ...monthly.map((month) => month.total))
+  const greeting = currentHour !== null
+    ? `${currentHour < 12 ? 'Good morning' : currentHour < 18 ? 'Good afternoon' : 'Good evening'}, Raeez.`
+    : 'Welcome, Raeez.'
 
   if (!practice) return <p className="p-10">Loading...</p>
 
-  const remN = Number(minRem)
-  const docN = Number(minDoc)
-  const hours = stats && Number.isFinite(remN) && Number.isFinite(docN)
-    ? (stats.remindersSent * remN + stats.aiApproved * docN) / 60
-    : 0
-
-  const card = 'dashboard-card'
-  const input = 'border rounded-lg p-2 bg-white w-20 text-sm'
-
   return (
-    <main className="dashboard-page max-w-[1320px] mx-auto px-8 py-7 space-y-6">
-      <div className="flex items-end justify-between gap-4">
+    <main className="dashboard-page">
+      {error && <div className="dashboard-error" role="alert"><CircleAlert size={16} />{error}</div>}
+
+      <section className="welcome-row">
         <div>
-          <p className="text-xs font-bold uppercase tracking-[0.12em] text-[#6f6680] mb-2">Practice overview</p>
-          <h1 className="text-[28px] leading-tight font-semibold text-[#111111]">{practice.name}</h1>
-          <p className="text-sm text-[#777080] mt-1">
-            {practice.email}
-          </p>
+          <p className="eyebrow">Workspace overview</p>
+          <h1>{greeting}</h1>
+          <p className="welcome-copy">Here is what is happening across your bookkeeping workspace.</p>
         </div>
-        <div className="hidden sm:block rounded-full border border-[#e8e4ef] bg-white px-3 py-1.5 text-xs text-[#777080]">
-          {today ? new Date(today + 'T12:00:00').toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }) : 'Today'}
-        </div>
-      </div>
+        <Link href="/documents" className="primary-action"><Upload size={16} /> Upload documents</Link>
+      </section>
 
-      {error && <p className="text-red-600 text-sm">{error}</p>}
-      {loading && <p className="text-sm text-gray-500">Loading the numbers...</p>}
-
-      {!loading && stats && (
+      {loading ? (
+        <div className="dashboard-loading">Loading workspace data...</div>
+      ) : (
         <>
-          <div className="grid sm:grid-cols-4 gap-4">
-            <div className={card}>
-              <p className="text-sm text-gray-500">Clients complete</p>
-              <p className="text-3xl font-semibold mt-1">
-                {summary.completePct === null ? '-' : summary.completePct + '%'}
-              </p>
-              <p className="text-xs text-gray-400">
-                {summary.c.complete} of {summary.withList} clients with a checklist
-              </p>
-            </div>
-            <div className={card}>
-              <p className="text-sm text-gray-500">Documents received</p>
-              <p className="text-3xl font-semibold mt-1">
-                {summary.itemsPct === null ? '-' : summary.itemsPct + '%'}
-              </p>
-              <p className="text-xs text-gray-400">
-                {summary.got} of {summary.items} checklist items
-              </p>
-            </div>
-            <div className={card}>
-              <p className="text-sm text-gray-500">Overdue clients</p>
-              <p className={'text-3xl font-semibold mt-1 ' + (summary.c.overdue > 0 ? 'text-red-700' : '')}>
-                {summary.c.overdue}
-              </p>
-              <p className="text-xs text-gray-400">Past the due date with items missing</p>
-            </div>
-            <Link href="/review" className={card + ' hover:shadow-md transition'}>
-              <p className="text-sm text-gray-500">Waiting for review</p>
-              <p className="text-3xl font-semibold mt-1">{stats.backlog}</p>
-              <p className="text-xs text-gray-400">
-                {stats.backlog > 0 ? `Oldest has waited ${stats.oldestWaiting} day${stats.oldestWaiting === 1 ? '' : 's'}` : 'Nothing waiting'}
-              </p>
-            </Link>
-          </div>
+          <section className="kpi-grid" aria-label="Key performance indicators">
+            <KpiCard label="Total documents processed" value={String(processed)} description={`${documents.length} documents in workspace`} icon={FileCheck2} tone="green" href="/documents" />
+            <KpiCard label="Awaiting review" value={String(awaiting)} description={awaiting ? 'Documents need attention' : 'Nothing awaiting review'} icon={FileClock} tone="amber" href="/review" />
+            <KpiCard label="Transactions extracted" value={transactions.toLocaleString()} description="Bank transactions in workspace" icon={Landmark} href="/bank" />
+            <KpiCard label="Processing accuracy" value={accuracy === null ? 'N/A' : `${accuracy}%`} description="Average AI confidence" icon={Zap} tone="purple" href="/accuracy" />
+          </section>
 
-          <p className="text-xs text-gray-500">
-            "Complete" means every checklist item has been <em>received</em>. It does not mean the documents have been reviewed.
-            Figures cover all open periods.
-          </p>
-
-          <div className="grid sm:grid-cols-4 gap-4">
-            <Link href="/anomalies" className={card + ' hover:shadow-md transition'}>
-              <p className="text-sm text-gray-500">Open anomalies</p>
-              <p className="text-2xl font-semibold mt-1">{stats.anomaliesOpen}</p>
-              <p className="text-xs text-gray-400">{stats.anomaliesHigh} high priority</p>
-            </Link>
-            <Link href="/chasing" className={card + ' hover:shadow-md transition'}>
-              <p className="text-sm text-gray-500">Needs your attention</p>
-              <p className="text-2xl font-semibold mt-1">{stats.alertsOpen}</p>
-              <p className="text-xs text-gray-400">Silent clients and missing email addresses</p>
-            </Link>
-            <Link href="/reconcile" className={card + ' hover:shadow-md transition'}>
-              <p className="text-sm text-gray-500">Payments to check</p>
-              <p className="text-2xl font-semibold mt-1">{stats.toCheck}</p>
-              <p className="text-xs text-gray-400">Probable matches awaiting a decision</p>
-            </Link>
-            <div className={card}>
-              <p className="text-sm text-gray-500">Received this month</p>
-              <p className="text-2xl font-semibold mt-1">{stats.docsThisMonth}</p>
-              <p className="text-xs text-gray-400">Files uploaded</p>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-xl shadow overflow-x-auto">
-            <div className="p-5 flex flex-wrap items-center gap-2">
-              <h2 className="font-semibold mr-4">Clients</h2>
-              {(['all', 'overdue', 'not_started', 'in_progress', 'complete', 'no_checklist'] as const).map((k) => (
-                <button
-                  key={k}
-                  onClick={() => setFilter(k)}
-                  className={
-                    'px-3 py-1.5 rounded-lg text-sm ' +
-                    (filter === k ? 'bg-blue-600 text-white' : 'bg-white border text-gray-700')
-                  }
-                >
-                  {k === 'all' ? `All (${rows.length})` : `${LABEL[k]} (${summary.c[k]})`}
-                </button>
-              ))}
-            </div>
-            <table className="w-full text-sm">
-              <thead className="text-left text-gray-500 border-y">
-                <tr>
-                  <th className="p-3">Client</th>
-                  <th className="p-3">Received</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3">Due</th>
-                  <th className="p-3"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.length === 0 && (
-                  <tr><td colSpan={5} className="p-6 text-center text-gray-500">
-                    {rows.length === 0 ? 'No active clients yet.' : 'No clients in this group.'}
-                  </td></tr>
-                )}
-                {shown.map((r) => (
-                  <tr key={r.id} className="border-b last:border-0">
-                    <td className="p-3 font-medium">
-                      {r.name}
-                      {r.paused && <span className="ml-2 text-xs text-amber-700">reminders paused</span>}
-                    </td>
-                    <td className="p-3 w-64">
-                      {r.total === 0 ? (
-                        <span className="text-gray-400">No template</span>
-                      ) : (
-                        <div className="flex items-center gap-3">
-                          <div className="flex-1 h-2 bg-gray-100 rounded-full overflow-hidden">
-                            <div
-                              className={'h-2 ' + (r.received === r.total ? 'bg-green-500' : 'bg-blue-500')}
-                              style={{ width: `${Math.round((r.received / r.total) * 100)}%` }}
-                            />
-                          </div>
-                          <span className="text-xs text-gray-600 whitespace-nowrap">{r.received} of {r.total}</span>
-                        </div>
-                      )}
-                    </td>
-                    <td className="p-3">
-                      <span className={'px-2 py-1 rounded-full text-xs ' + BADGE[r.status]}>{LABEL[r.status]}</span>
-                      {r.status === 'overdue' && (
-                        <span className="ml-2 text-xs text-red-700">{r.daysOver} day{r.daysOver === 1 ? '' : 's'}</span>
-                      )}
-                    </td>
-                    <td className="p-3">{r.status === 'complete' || r.status === 'no_checklist' ? '' : r.due ?? ''}</td>
-                    <td className="p-3 text-right">
-                      <Link href={`/clients/${r.id}`} className="text-blue-600">Open</Link>
-                    </td>
-                  </tr>
+          <section className="dashboard-grid ai-grid">
+            <div className="panel ai-overview">
+              <div className="panel-heading">
+                <div>
+                  <div className="ai-title"><Sparkles size={17} /> AI processing</div>
+                  <p>Current document-processing status</p>
+                </div>
+                <Link href="/accuracy">View AI accuracy <ArrowRight size={14} /></Link>
+              </div>
+              <div className="processing-summary">
+                {[
+                  { label: 'Processing', value: documents.filter((d) => statusOf(d) === 'new').length, icon: RefreshCcw, tone: 'processing' },
+                  { label: 'Successfully processed', value: processed, icon: CheckCircle2, tone: 'success' },
+                  { label: 'Needs verification', value: awaiting, icon: CircleAlert, tone: 'warning' },
+                  { label: 'Failed', value: failed, icon: XCircle, tone: 'error' },
+                ].map((item) => (
+                  <div className="processing-stat" key={item.label}>
+                    <span className={`processing-icon ${item.tone}`}><item.icon size={16} /></span>
+                    <div><strong>{item.value}</strong><span>{item.label}</span></div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="bg-white rounded-xl shadow p-6 space-y-3">
-            <h2 className="font-semibold">Time saved this month (estimate)</h2>
-            <p className="text-3xl font-semibold">{hours.toFixed(1)} hours</p>
-            <p className="text-sm text-gray-600">
-              = {stats.remindersSent} reminder{stats.remindersSent === 1 ? '' : 's'} actually sent × {minRem || 0} min
-              {' '}+ {stats.aiApproved} AI-filled document{stats.aiApproved === 1 ? '' : 's'} approved × {minDoc || 0} min.
-            </p>
-            {stats.remindersPreview > 0 && (
-              <p className="text-xs text-gray-500">
-                {stats.remindersPreview} reminder{stats.remindersPreview === 1 ? ' was' : 's were'} only written in preview mode and
-                are not counted.
-              </p>
-            )}
-            <div className="flex flex-wrap items-center gap-4 text-sm border-t pt-3">
-              <span className="text-gray-500">Assumptions (replace with what you measure at the pilot):</span>
-              <label className="flex items-center gap-2">
-                Minutes to write and send a reminder by hand
-                <input className={input} inputMode="numeric" value={minRem} onChange={(e) => setMinRem(e.target.value)} />
-              </label>
-              <label className="flex items-center gap-2">
-                Minutes saved per AI-filled document
-                <input className={input} inputMode="numeric" value={minDoc} onChange={(e) => setMinDoc(e.target.value)} />
-              </label>
-              <button onClick={saveAssumptions} className="bg-blue-600 text-white rounded-lg px-4 py-2">Save</button>
-              {message && <span className="text-green-700">{message}</span>}
+              </div>
+              <div className="progress-track" aria-label={`${processed} successfully processed out of ${documents.length}`}>
+                <span className="progress-success" style={{ width: `${documents.length ? (processed / documents.length) * 100 : 0}%` }} />
+                <span className="progress-warning" style={{ width: `${documents.length ? (awaiting / documents.length) * 100 : 0}%` }} />
+                <span className="progress-error" style={{ width: `${documents.length ? (failed / documents.length) * 100 : 0}%` }} />
+              </div>
+              {awaiting > 0 && <Link href="/review" className="review-action">Review documents requiring attention <ArrowRight size={14} /></Link>}
             </div>
-            <p className="text-xs text-gray-400">
-              Only these two things are counted. Time saved from automatic chasing, fewer follow-up calls, or fewer errors is not.
-              Treat the number as a rough guide, not proof.
-            </p>
-          </div>
+
+            <div className="panel insight-panel">
+              <div className="panel-heading">
+                <div><div className="ai-title"><Sparkles size={17} /> AI insights</div><p>Data-backed recommendations</p></div>
+              </div>
+              <div className="insight-list">
+                {awaiting > 0 && <Link href="/review" className="insight-item"><CircleAlert size={16} /><div><strong>{awaiting} document{awaiting === 1 ? '' : 's'} awaiting verification</strong><span>Open the review queue</span></div></Link>}
+                {anomaliesOpen > 0 && <Link href="/anomalies" className="insight-item"><ActivityIcon /><div><strong>{anomaliesOpen} open anomal{anomaliesOpen === 1 ? 'y' : 'ies'}{anomaliesHigh ? `, ${anomaliesHigh} high priority` : ''}</strong><span>Review detected exceptions</span></div></Link>}
+                {transactions === 0 && <Link href="/bank" className="insight-item"><Landmark size={16} /><div><strong>No bank transactions extracted</strong><span>Import or read a bank statement</span></div></Link>}
+                {awaiting === 0 && anomaliesOpen === 0 && transactions > 0 && <div className="insight-empty"><CheckCircle2 size={16} /><span>No outstanding insights from current workspace data.</span></div>}
+              </div>
+            </div>
+          </section>
+
+          <section className="panel documents-panel">
+            <div className="panel-heading documents-heading">
+              <div><h2>Recent documents</h2><p>Latest activity across the workspace</p></div>
+              <Link href="/documents" className="text-action">View all <ArrowRight size={14} /></Link>
+            </div>
+            <div className="table-toolbar">
+              <label><span>Document type</span><select value={documentType} onChange={(e) => setDocumentType(e.target.value)}><option value="all">All types</option>{documentTypes.map((type) => <option key={type} value={type}>{type.replaceAll('_', ' ')}</option>)}</select></label>
+              <label><span>Client</span><select value={clientFilter} onChange={(e) => setClientFilter(e.target.value)}><option value="all">All clients</option>{clients.map((client) => <option key={client} value={client}>{client}</option>)}</select></label>
+              <label><span>Status</span><select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}><option value="all">All statuses</option><option value="processed">Processed</option><option value="review">Needs review</option><option value="failed">Failed</option></select></label>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>Document</th><th>Client</th><th>Document type</th><th>Upload date</th><th>Status</th><th /></tr></thead>
+                <tbody>
+                  {filteredDocuments.length === 0 ? (
+                    <tr><td colSpan={6} className="empty-table"><FileText size={18} />No documents match these filters.</td></tr>
+                  ) : filteredDocuments.map((doc) => (
+                    <tr key={doc.id}>
+                      <td><div className="document-name"><span className="file-icon"><FileText size={16} /></span><div><strong>{doc.original_name}</strong></div></div></td>
+                      <td>{doc.clients?.name || 'Unassigned'}</td>
+                      <td className="capitalize">{doc.checklist_items?.doc_type?.replaceAll('_', ' ') || 'General'}</td>
+                      <td>{new Date(doc.uploaded_at).toLocaleDateString()}</td>
+                      <td><StatusBadge status={statusOf(doc)} /></td>
+                      <td className="row-action">{statusOf(doc) === 'approved' ? <Link href={`/review/${doc.id}`}>View</Link> : <Link href={`/review/${doc.id}`}>Review</Link>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="dashboard-grid lower-grid">
+            <div className="panel analytics-panel">
+              <div className="panel-heading"><div><h2>Processing activity</h2><p>Document volume over the last six months</p></div></div>
+              <div className="chart" aria-label="Monthly document processing chart">
+                <div className="chart-axis"><span>{maxVolume}</span><span>{Math.round(maxVolume / 2)}</span><span>0</span></div>
+                <div className="chart-bars">
+                  {monthly.map((month) => (
+                    <div className="chart-month" key={month.key}>
+                      <div className="bar-group">
+                        <span className="bar bar-total" style={{ height: `${(month.total / maxVolume) * 100}%` }} title={`${month.total} documents`} />
+                        <span className="bar bar-success" style={{ height: `${(month.processed / maxVolume) * 100}%` }} title={`${month.processed} processed`} />
+                      </div>
+                      <span>{month.label}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="chart-legend"><span><i className="legend-total" /> Volume</span><span><i className="legend-success" /> Successfully processed</span></div>
+            </div>
+
+            <div className="panel activity-panel">
+              <div className="panel-heading"><div><h2>Recent activity</h2><p>Latest workspace events</p></div></div>
+              <div className="activity-list">
+                {activity.length === 0 ? (
+                  <div className="empty-table">No recent activity.</div>
+                ) : activity.map((item) => (
+                  <div className="activity-item" key={item.id}>
+                    <span className="activity-icon"><ActivityIcon /></span>
+                    <div><strong>{formatActivity(item.action, item.entity)}</strong><time>{new Date(item.created_at).toLocaleString()}</time></div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
         </>
       )}
     </main>
   )
+}
+
+function ActivityIcon() {
+  return <RefreshCcw size={15} strokeWidth={1.8} />
+}
+
+function formatActivity(action: string, entity: string) {
+  const verb = action.replaceAll('_', ' ')
+  const name = entity.replaceAll('_', ' ')
+  return `${verb.charAt(0).toUpperCase()}${verb.slice(1)} · ${name}`
 }

@@ -2,11 +2,11 @@ export type Kind = 'documents' | 'cashbook'
 export type DateFmt = 'iso' | 'dmy' | 'mdy'
 export type FieldType = 'text' | 'date' | 'num'
 export type Col = { field: string; header: string }
-export type Opts = { dateFmt: DateFmt; decimal: '.' | ','; delimiter: ',' | ';' }
+export type Opts = { dateFmt: DateFmt; decimal: '.' | ','; thousands: '' | ',' | '.' | ' '; delimiter: ',' | ';' }
 export type Raw = Record<string, string | number | null>
-export type Cell = string | number | null
+export type Cell = string | number | Date | null
 
-export const DEFAULT_OPTS: Opts = { dateFmt: 'iso', decimal: '.', delimiter: ',' }
+export const DEFAULT_OPTS: Opts = { dateFmt: 'iso', decimal: '.', thousands: ',', delimiter: ',' }
 
 export const FIELDS: Record<Kind, { key: string; label: string; type: FieldType }[]> = {
   documents: [
@@ -53,6 +53,7 @@ export const PRESETS: Record<Kind, { name: string; cols: Col[] }[]> = {
     {
       name: 'Standard documents',
       cols: [
+        { field: 'client', header: 'Client' },
         { field: 'document_date', header: 'Date' },
         { field: 'supplier', header: 'Supplier' },
         { field: 'document_number', header: 'Reference' },
@@ -78,6 +79,7 @@ export const PRESETS: Record<Kind, { name: string; cols: Col[] }[]> = {
     {
       name: 'Standard cash book',
       cols: [
+        { field: 'client', header: 'Client' },
         { field: 'txn_date', header: 'Date' },
         { field: 'description', header: 'Description' },
         { field: 'money_in', header: 'Money in' },
@@ -113,6 +115,23 @@ export function fmtDate(d: string, f: DateFmt): string {
   return d
 }
 
+export function formatNumber(value: number, opts: Opts): string {
+  const [whole, fraction] = value.toFixed(2).split('.')
+  const grouped = opts.thousands
+    ? whole.replace(/\B(?=(\d{3})+(?!\d))/g, opts.thousands)
+    : whole
+  return `${grouped}${opts.decimal}${fraction}`
+}
+
+const excelNumberFormat = (opts: Opts) =>
+  `${opts.thousands ? `#${opts.thousands}##0` : '0'}${opts.decimal}00`
+
+const excelDateFormat: Record<DateFmt, string> = {
+  iso: 'yyyy-mm-dd',
+  dmy: 'dd/mm/yyyy',
+  mdy: 'mm/dd/yyyy',
+}
+
 // Stops spreadsheet programs treating text as a formula (CSV injection)
 const safeText = (s: string) => (/^[=+\-@\t\r]/.test(s) ? "'" + s : s)
 
@@ -126,9 +145,14 @@ export function buildTable(kind: Kind, cols: Col[], raws: Raw[], o: Opts, csv: b
       if (t === 'num') {
         const n = Number(v)
         if (!Number.isFinite(n)) return csv ? '' : null
-        return csv ? n.toFixed(2).replace('.', o.decimal) : Math.round(n * 100) / 100
+        return csv ? formatNumber(n, o) : Math.round(n * 100) / 100
       }
-      if (t === 'date') return fmtDate(String(v), o.dateFmt)
+      if (t === 'date') {
+        const date = String(v).slice(0, 10)
+        if (csv) return fmtDate(date, o.dateFmt)
+        const parsed = new Date(`${date}T00:00:00.000Z`)
+        return Number.isNaN(parsed.getTime()) ? null : parsed
+      }
       const s = String(v)
       return csv ? safeText(s) : s
     })
@@ -138,8 +162,8 @@ export function buildTable(kind: Kind, cols: Col[], raws: Raw[], o: Opts, csv: b
 
 export function toCsv(headers: string[], rows: Cell[][], delimiter: string): string {
   const esc = (v: Cell) => {
-    const s = v === null ? '' : String(v)
-    return /["\r\n,;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
+    const s = v === null ? '' : v instanceof Date ? v.toISOString().slice(0, 10) : String(v)
+    return s.includes(delimiter) || /["\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
   }
   // The leading mark helps Excel read accented characters correctly
   return '\uFEFF' + [headers, ...rows].map((r) => r.map(esc).join(delimiter)).join('\r\n') + '\r\n'
@@ -149,7 +173,8 @@ export async function buildXlsx(
   headers: string[],
   rows: Cell[][],
   types: FieldType[],
-  sheetName: string
+  sheetName: string,
+  opts: Opts = DEFAULT_OPTS
 ): Promise<Blob> {
   const ExcelJS = (await import('exceljs')).default
   const wb = new ExcelJS.Workbook()
@@ -160,7 +185,8 @@ export async function buildXlsx(
   types.forEach((t, i) => {
     const col = ws.getColumn(i + 1)
     col.width = 20
-    if (t === 'num') col.numFmt = '#,##0.00'
+    if (t === 'num') col.numFmt = excelNumberFormat(opts)
+    if (t === 'date') col.numFmt = excelDateFormat[opts.dateFmt]
   })
   const buf = await wb.xlsx.writeBuffer()
   return new Blob([buf], {

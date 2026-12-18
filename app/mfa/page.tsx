@@ -56,34 +56,41 @@ export default function MfaPage() {
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-gray-50 p-6">
-      <div className="w-full max-w-sm bg-white rounded-xl shadow p-8 space-y-4">
-        <h1 className="text-2xl font-semibold">Two-step verification</h1>
-        <p className="text-sm text-gray-600">
-          Open your authenticator app and enter the 6 digit code for this account.
-        </p>
-        <input
-          className="w-full border rounded-lg p-2 tracking-widest text-center text-lg"
-          inputMode="numeric"
-          autoComplete="one-time-code"
-          maxLength={6}
-          placeholder="123456"
-          value={code}
-          onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
-          onKeyDown={(e) => e.key === 'Enter' && verify()}
-        />
-        {error && <p className="text-red-600 text-sm">{error}</p>}
+    <main className="auth-page">
+      <section className="auth-card" aria-labelledby="auth-title">
+        <div className="auth-brand">
+          <span className="auth-brand-mark" aria-hidden="true">R</span>
+          <span>Raeez Bookkeeping</span>
+        </div>
+        <div className="auth-heading">
+          <p>ACCOUNT SECURITY</p>
+          <h1 id="auth-title">Two-step verification</h1>
+          <span>Open your authenticator app and enter the 6 digit code for this account.</span>
+        </div>
+        <label className="auth-field">
+          <span>Authentication code</span>
+          <input
+            className="auth-code-input"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            placeholder="000000"
+            value={code}
+            onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))}
+            onKeyDown={(event) => event.key === 'Enter' && verify()}
+          />
+        </label>
+        {error && <p className="auth-feedback error" role="alert">{error}</p>}
         <button
+          type="button"
           onClick={verify}
           disabled={busy || !factorId}
-          className="w-full bg-blue-600 text-white rounded-lg p-2 disabled:opacity-50"
+          className="auth-primary-button"
         >
-          {busy ? 'Checking...' : 'Continue'}
+          {busy ? 'Checking…' : 'Continue'}
         </button>
-        <button onClick={signOut} className="w-full text-sm text-blue-600">
-          Sign out
-        </button>
-      </div>
+        <button type="button" onClick={signOut} className="auth-secondary-button">Sign out</button>
+      </section>
     </main>
   )
 }

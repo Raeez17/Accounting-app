@@ -62,17 +62,21 @@ export default function JoinPage() {
     setState('signedout')
   }
 
-  const box = 'min-h-screen flex items-center justify-center bg-gray-50 p-6'
-  const card = 'w-full max-w-sm bg-white rounded-xl shadow p-8 space-y-4'
+  const box = 'auth-page'
+  const card = 'auth-card'
 
-  if (state === 'loading') return <main className={box}><p>Loading...</p></main>
+  if (state === 'loading') return <main className={box}><section className={`${card} auth-card-loading`}><div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">R</span><span>Raeez Bookkeeping</span></div><p>Checking your invitation…</p></section></main>
 
   if (state === 'nocode') {
     return (
       <main className={box}>
         <div className={card}>
-          <h1 className="text-xl font-semibold">Invitation not found</h1>
-          <p className="text-sm text-gray-600">
+          <div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">R</span><span>Raeez Bookkeeping</span></div>
+          <div className="auth-heading">
+            <p>INVITATION</p>
+            <h1>Invitation not found</h1>
+          </div>
+          <p className="auth-copy">
             This link is missing or damaged. Ask the practice owner to send you a new one.
           </p>
         </div>
@@ -84,12 +88,16 @@ export default function JoinPage() {
     return (
       <main className={box}>
         <div className={card}>
-          <h1 className="text-xl font-semibold">You have been invited</h1>
-          <p className="text-sm text-gray-600">
+          <div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">R</span><span>Raeez Bookkeeping</span></div>
+          <div className="auth-heading">
+            <p>PRACTICE INVITATION</p>
+            <h1>You have been invited</h1>
+          </div>
+          <p className="auth-copy">
             Sign in, or create an account, using <span className="font-medium">the email address this invitation was sent to</span>.
             You will come back here automatically.
           </p>
-          <Link href="/login" className="block text-center w-full bg-blue-600 text-white rounded-lg p-2">
+          <Link href="/login" className="auth-primary-link">
             Sign in or create an account
           </Link>
         </div>
@@ -100,20 +108,25 @@ export default function JoinPage() {
   return (
     <main className={box}>
       <div className={card}>
-        <h1 className="text-xl font-semibold">Join the practice</h1>
-        <p className="text-sm text-gray-600">
+        <div className="auth-brand"><span className="auth-brand-mark" aria-hidden="true">R</span><span>Raeez Bookkeeping</span></div>
+        <div className="auth-heading">
+          <p>PRACTICE INVITATION</p>
+          <h1>Join the practice</h1>
+        </div>
+        <p className="auth-copy">
           You are signed in as <span className="font-medium">{email}</span>. The invitation only works for the email address
           it was sent to.
         </p>
-        {error && <p className="text-red-600 text-sm">{error}</p>}
+        {error && <p className="auth-feedback error" role="alert">{error}</p>}
         <button
+          type="button"
           onClick={accept}
           disabled={busy}
-          className="w-full bg-blue-600 text-white rounded-lg p-2 disabled:opacity-50"
+          className="auth-primary-button"
         >
-          {busy ? 'Joining...' : 'Accept invitation'}
+          {busy ? 'Joining…' : 'Accept invitation'}
         </button>
-        <button onClick={switchAccount} className="w-full text-sm text-blue-600">
+        <button type="button" onClick={switchAccount} className="auth-secondary-button">
           Use a different account
         </button>
       </div>

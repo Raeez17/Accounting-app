@@ -2,7 +2,16 @@ import { toCsv } from '@/lib/exportFormat'
 
 export type Kind = 'income' | 'expense' | 'other'
 export type RCat = { id: string; name: string; kind: Kind; code: string | null }
-export type RTxn = { id: string; txn_date: string; description: string; amount: number; bad: boolean }
+export type RTxn = {
+  id: string
+  import_id: string | null
+  txn_date: string
+  description: string
+  amount: number
+  bad: boolean
+  account_label: string | null
+  bank_name: string | null
+}
 export type CatRow = { cat: RCat; byMonth: Record<string, number>; total: number; lines: RTxn[] }
 
 export type Report = {
@@ -16,6 +25,9 @@ export type Report = {
   expenseAll: number
   netBy: Record<string, number>
   netAll: number
+  cashMovementBy: Record<string, number>
+  cashMovementAll: number
+  transactionsByMonth: Record<string, number>
   otherAll: number
   uncatIn: Record<string, number>
   uncatInAll: number
@@ -73,6 +85,8 @@ export function buildReport(a: {
   const rows = new Map<string, CatRow>()
   const uncatIn = zero()
   const uncatOut = zero()
+  const cashMovementBy = zero()
+  const transactionsByMonth = zero()
   const uncatLines: RTxn[] = []
   const counts = { included: 0, categorised: 0, uncategorised: 0, excludedBad: 0, includedBad: 0, opposite: 0 }
 
@@ -85,6 +99,8 @@ export function buildReport(a: {
     if (!(month in uncatIn)) continue
     if (t.bad) counts.includedBad++
     counts.included++
+    cashMovementBy[month] = r2(cashMovementBy[month] + t.amount)
+    transactionsByMonth[month]++
 
     const cat = a.assigns[t.id] ? catById.get(a.assigns[t.id]) : undefined
     if (!cat) {
@@ -143,6 +159,9 @@ export function buildReport(a: {
     expenseAll: exp.all,
     netBy,
     netAll: r2(inc.all - exp.all),
+    cashMovementBy,
+    cashMovementAll: total(cashMovementBy),
+    transactionsByMonth,
     otherAll: oth.all,
     uncatIn,
     uncatInAll: total(uncatIn),
@@ -163,7 +182,8 @@ const colL = (n: number) => {
   return s
 }
 
-const NUM = '#,##0.00;[Red]-#,##0.00'
+const NUM = '"R" #,##0.00;[Red]"-R" #,##0.00'
+type ReportCellValue = string | number | null | { formula: string; result: number }
 
 export async function buildReportXlsx(
   rep: Report,
@@ -172,6 +192,7 @@ export async function buildReportXlsx(
 ): Promise<Blob> {
   const ExcelJS = (await import('exceljs')).default
   const wb = new ExcelJS.Workbook()
+  const overview = wb.addWorksheet('Monthly overview')
   const ws = wb.addWorksheet('Income and expenses')
   const nM = rep.months.length
   const first = 2
@@ -180,7 +201,38 @@ export async function buildReportXlsx(
   const plain = { name: 'Arial', size: 10 }
   const strong = { name: 'Arial', size: 10, bold: true }
 
-  const put = (r: number, c: number, v: any, o: { bold?: boolean; num?: boolean } = {}) => {
+  overview.columns = [
+    { key: 'month', width: 22 },
+    { key: 'income', width: 18 },
+    { key: 'expenses', width: 18 },
+    { key: 'cashMovement', width: 26 },
+    { key: 'transactions', width: 16 },
+  ]
+  overview.mergeCells('A1:E1')
+  overview.getCell('A1').value = `${meta.client} · Monthly overview`
+  overview.getCell('A1').font = strong
+  overview.mergeCells('A2:E2')
+  overview.getCell('A2').value = `Period: ${meta.from} to ${meta.to} · Currency: ZAR`
+  overview.getCell('A2').font = plain
+  overview.addRow(['Month', 'Income (ZAR)', 'Expenses (ZAR)', 'Net cash movement (ZAR)', 'Transactions'])
+  overview.getRow(3).font = strong
+  overview.addRows(
+    rep.months.map((month) => [
+      monthLabel(month),
+      rep.incomeBy[month],
+      rep.expenseBy[month],
+      rep.cashMovementBy[month],
+      rep.transactionsByMonth[month],
+    ])
+  )
+  overview.addRow(['Total', rep.incomeAll, rep.expenseAll, rep.cashMovementAll, rep.counts.included])
+  for (let row = 4; row <= overview.rowCount; row++) {
+    for (const column of [2, 3, 4]) overview.getCell(row, column).numFmt = NUM
+  }
+  overview.getRow(overview.rowCount).font = strong
+  overview.views = [{ state: 'frozen', ySplit: 3 }]
+
+  const put = (r: number, c: number, v: ReportCellValue, o: { bold?: boolean; num?: boolean } = {}) => {
     const cell = ws.getCell(r, c)
     cell.value = v
     cell.font = o.bold ? strong : plain
@@ -191,20 +243,21 @@ export async function buildReportXlsx(
   put(1, 1, 'Income and expense summary (cash basis)', { bold: true })
   put(2, 1, `Client: ${meta.client}`)
   put(3, 1, `Period: ${meta.from} to ${meta.to}`)
+  put(4, 1, 'Currency: South African rand (ZAR).')
   put(
-    4,
+    5,
     1,
     'Basis: money received and paid through the bank account, by bank transaction date, including VAT. Built from categories confirmed by a reviewer. This is a summary, not financial statements.'
   )
   put(
-    5,
+    6,
     1,
     `Prepared: ${meta.prepared}.` +
       (meta.excludeBad ? ' Lines from statements that do not add up are left out.' : '') +
       ' See the Notes sheet for warnings.'
   )
 
-  const HEAD = 7
+  const HEAD = 8
   put(HEAD, 1, 'Category', { bold: true })
   rep.months.forEach((m, i) => put(HEAD, first + i, monthLabel(m), { bold: true }))
   put(HEAD, totalCol, 'Total', { bold: true })
@@ -293,6 +346,8 @@ export async function buildReportXlsx(
   const notes = [
     'Notes and warnings',
     '',
+    'Currency: South African rand (ZAR). Bank transaction records in this workspace do not carry a per-transaction currency code.',
+    '',
     ...(warnings.length ? warnings : ['No warnings.']),
     '',
     'Expenses are shown as positive numbers. A refund of an expense reduces it.',
@@ -311,10 +366,10 @@ export async function buildReportXlsx(
   return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
 }
 
-export function buildReportCsv(rep: Report): string {
+export function buildReportCsv(rep: Report, warnings: string[] = []): string {
   const f = (n: number) => n.toFixed(2)
   const safe = (s: string) => (/^[=+\-@\t\r]/.test(s) ? "'" + s : s)
-  const headers = ['Category', 'Type', ...rep.months.map(monthLabel), 'Total']
+  const headers = ['Category', 'Type', ...rep.months.map((month) => `${monthLabel(month)} (ZAR)`), 'Total (ZAR)']
   const rows: string[][] = []
   const add = (name: string, type: string, by: Record<string, number>, all: number) =>
     rows.push([safe(name), type, ...rep.months.map((m) => f(by[m])), f(all)])
@@ -327,5 +382,16 @@ export function buildReportCsv(rep: Report): string {
   for (const r of rep.other) add(r.cat.name, 'Not income or expense (net movement)', r.byMonth, r.total)
   add('Not categorised: money in', 'Not categorised', rep.uncatIn, rep.uncatInAll)
   add('Not categorised: money out', 'Not categorised', rep.uncatOut, rep.uncatOutAll)
-  return toCsv(headers, rows, ',')
+  const monthlyHeaders = ['Month', 'Income (ZAR)', 'Expenses (ZAR)', 'Net cash movement (ZAR)', 'Transactions']
+  const monthlyRows: (string | number)[][] = rep.months.map((month) => [
+    monthLabel(month),
+    f(rep.incomeBy[month]),
+    f(rep.expenseBy[month]),
+    f(rep.cashMovementBy[month]),
+    rep.transactionsByMonth[month],
+  ])
+  monthlyRows.push(['Total', f(rep.incomeAll), f(rep.expenseAll), f(rep.cashMovementAll), rep.counts.included])
+  const warningRows = warnings.length ? warnings.map((warning) => [safe(warning)]) : [['No warnings.']]
+  const warningCsv = `\r\nWarnings\r\n${toCsv(['Note'], warningRows, ',').replace(/^\uFEFF/, '')}`
+  return `${toCsv(headers, rows, ',')}\r\nMonthly overview (ZAR)\r\n${toCsv(monthlyHeaders, monthlyRows, ',').replace(/^\uFEFF/, '')}${warningCsv}`
 }
